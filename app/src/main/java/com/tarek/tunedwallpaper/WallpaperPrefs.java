@@ -12,6 +12,12 @@ public final class WallpaperPrefs {
     public static final String KEY_CURRENT_INDEX = "current_index";
     public static final String KEY_CURRENT_NAME = "current_name";
     public static final String KEY_TOTAL_COUNT = "total_count";
+    public static final String KEY_MEDIA_MODE = "media_mode"; // 0=folder, 1=single_image, 2=video
+    public static final String KEY_VIDEO_URI = "video_uri";
+
+    public static final int MODE_FOLDER = 0;
+    public static final int MODE_SINGLE_IMAGE = 1;
+    public static final int MODE_VIDEO = 2;
 
     public static final int[] INTERVAL_MINUTES = new int[]{
             0, 15, 30, 60, 180, 360, 720, 1440
@@ -89,5 +95,21 @@ public final class WallpaperPrefs {
             }
         }
         return "Every " + minutes + " min";
+    }
+
+    public static int getMediaMode(Context context) {
+        return prefs(context).getInt(KEY_MEDIA_MODE, MODE_FOLDER);
+    }
+
+    public static void setMediaMode(Context context, int mode) {
+        prefs(context).edit().putInt(KEY_MEDIA_MODE, mode).apply();
+    }
+
+    public static String getVideoUri(Context context) {
+        return prefs(context).getString(KEY_VIDEO_URI, null);
+    }
+
+    public static void setVideoUri(Context context, String uri) {
+        prefs(context).edit().putString(KEY_VIDEO_URI, uri).apply();
     }
 }

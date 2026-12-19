@@ -8,6 +8,7 @@ import android.content.Intent;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.media.MediaMetadataRetriever;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 import android.util.DisplayMetrics;
@@ -83,6 +84,63 @@ public final class WallpaperRotator {
         return results;
     }
 
+    public static boolean applySingleImage(Context context, Uri imageUri) {
+        try {
+            Bitmap bitmap = decodeScaledBitmap(context, imageUri);
+            if (bitmap == null) {
+                return false;
+            }
+            WallpaperManager wm = WallpaperManager.getInstance(context);
+            wm.setBitmap(bitmap, null, true, WallpaperManager.FLAG_SYSTEM);
+
+            File outFile = getCurrentWallpaperFile(context);
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, fos);
+                fos.flush();
+            }
+            bitmap.recycle();
+
+            WallpaperPrefs.setMediaMode(context, WallpaperPrefs.MODE_SINGLE_IMAGE);
+            WallpaperPrefs.setCurrentState(context, 0, "Single image", 1);
+            TunedLiveWallpaperService.reloadWallpaperIfRunning();
+            notifyWidgetsApp(context);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static boolean applyVideoWallpaper(Context context, Uri videoUri) {
+        try {
+            // Extract a crisp representative frame so tuned-widgets can render Liquid Glass!
+            MediaMetadataRetriever retriever = new MediaMetadataRetriever();
+            retriever.setDataSource(context, videoUri);
+            Bitmap frame = retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC);
+            if (frame == null) {
+                frame = retriever.getFrameAtTime(0L);
+            }
+            retriever.release();
+
+            if (frame != null) {
+                File outFile = getCurrentWallpaperFile(context);
+                try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                    frame.compress(Bitmap.CompressFormat.JPEG, 88, fos);
+                    fos.flush();
+                }
+                frame.recycle();
+            }
+
+            WallpaperPrefs.setVideoUri(context, videoUri.toString());
+            WallpaperPrefs.setMediaMode(context, WallpaperPrefs.MODE_VIDEO);
+            WallpaperPrefs.setCurrentState(context, 0, "Video wallpaper", 1);
+            TunedLiveWallpaperService.reloadWallpaperIfRunning();
+            notifyWidgetsApp(context);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     public static boolean applyNextWallpaper(Context context) {
         List<ImageEntry> images = listFolderImages(context);
         if (images.isEmpty()) {
@@ -112,6 +170,7 @@ public final class WallpaperRotator {
 
             bitmap.recycle();
             WallpaperPrefs.setCurrentState(context, nextIndex, entry.name, images.size());
+            TunedLiveWallpaperService.reloadWallpaperIfRunning();
             notifyWidgetsApp(context);
             return true;
         } catch (Exception ignored) {

@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Tuned WallpaperManager</string>
+    <string name="live_wallpaper_desc">Renders your wallpaper with parallax and syncs swipe motion to Tuned Widgets for dynamic Liquid Glass.</string>
 </resources>

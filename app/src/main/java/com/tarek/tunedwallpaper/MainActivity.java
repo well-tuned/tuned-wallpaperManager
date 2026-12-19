@@ -2,6 +2,8 @@ package com.tarek.tunedwallpaper;
 
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.app.WallpaperManager;
+import android.content.ComponentName;
 import android.content.Intent;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -18,6 +20,8 @@ import java.util.List;
 public class MainActivity extends Activity {
 
     private static final int REQ_PICK_FOLDER = 2001;
+    private static final int REQ_PICK_IMAGE = 2002;
+    private static final int REQ_PICK_VIDEO = 2003;
 
     private TextView statusText;
     private TextView folderInfoText;
@@ -45,6 +49,22 @@ public class MainActivity extends Activity {
             startActivityForResult(intent, REQ_PICK_FOLDER);
         });
 
+        findViewById(R.id.btn_pick_image).setOnClickListener(v -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("image/*");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            startActivityForResult(intent, REQ_PICK_IMAGE);
+        });
+
+        findViewById(R.id.btn_pick_video).setOnClickListener(v -> {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            intent.addCategory(Intent.CATEGORY_OPENABLE);
+            intent.setType("video/*");
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            startActivityForResult(intent, REQ_PICK_VIDEO);
+        });
+
         intervalBtn.setOnClickListener(v -> showIntervalPicker());
 
         nextBtn.setOnClickListener(v -> applyNextAsync());
@@ -54,6 +74,15 @@ public class MainActivity extends Activity {
             WallpaperPrefs.setAutoRotateEnabled(this, newState);
             WallpaperRotator.scheduleRotation(this);
             updateUI();
+        });
+
+        findViewById(R.id.btn_set_live).setOnClickListener(v -> {
+            Intent intent = new Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER);
+            intent.putExtra(
+                    WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                    new ComponentName(this, TunedLiveWallpaperService.class)
+            );
+            startActivity(intent);
         });
 
         openWidgetsBtn.setOnClickListener(v -> {
@@ -77,15 +106,36 @@ public class MainActivity extends Activity {
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
-        if (requestCode == REQ_PICK_FOLDER && resultCode == RESULT_OK && data != null && data.getData() != null) {
-            Uri treeUri = data.getData();
-            try {
-                getContentResolver().takePersistableUriPermission(treeUri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
-            } catch (Exception ignored) {
-            }
-            WallpaperPrefs.setFolderUri(this, treeUri.toString());
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            return;
+        }
+        Uri uri = data.getData();
+        try {
+            getContentResolver().takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) {
+        }
+        if (requestCode == REQ_PICK_FOLDER) {
+            WallpaperPrefs.setMediaMode(this, WallpaperPrefs.MODE_FOLDER);
+            WallpaperPrefs.setFolderUri(this, uri.toString());
             WallpaperRotator.scheduleRotation(this);
             applyNextAsync();
+        } else if (requestCode == REQ_PICK_IMAGE) {
+            new Thread(() -> {
+                boolean ok = WallpaperRotator.applySingleImage(this, uri);
+                runOnUiThread(() -> {
+                    Toast.makeText(this, ok ? "Image set & synced to Tuned Widgets" : "Failed to load image", Toast.LENGTH_SHORT).show();
+                    updateUI();
+                });
+            }).start();
+        } else if (requestCode == REQ_PICK_VIDEO) {
+            statusText.setText("Preparing video frame for Liquid Glass...");
+            new Thread(() -> {
+                boolean ok = WallpaperRotator.applyVideoWallpaper(this, uri);
+                runOnUiThread(() -> {
+                    Toast.makeText(this, ok ? "Video ready! Tap 'Set as Live Wallpaper'" : "Failed to load video", Toast.LENGTH_LONG).show();
+                    updateUI();
+                });
+            }).start();
         }
     }
 
