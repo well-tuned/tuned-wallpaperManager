@@ -11,10 +11,13 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.media.MediaPlayer;
 import android.net.Uri;
+import android.os.Handler;
+import android.os.Looper;
 import android.service.wallpaper.WallpaperService;
 import android.view.SurfaceHolder;
 
 import java.io.File;
+import java.util.concurrent.CopyOnWriteArrayList;
 
 /**
  * Hybrid Live Wallpaper inspired by open-source parallax engines (LiveSlider / Pallax / Beleco):
@@ -28,13 +31,15 @@ public class TunedLiveWallpaperService extends WallpaperService {
     public static final String EXTRA_X_OFFSET = "x_offset";
     public static final String EXTRA_Y_OFFSET = "y_offset";
 
-    private static volatile TunedEngine activeEngine = null;
+    private static final CopyOnWriteArrayList<TunedEngine> activeEngines = new CopyOnWriteArrayList<>();
+    private static final Handler mainHandler = new Handler(Looper.getMainLooper());
 
     public static void reloadWallpaperIfRunning() {
-        TunedEngine engine = activeEngine;
-        if (engine != null) {
-            engine.reloadMedia();
-        }
+        mainHandler.post(() -> {
+            for (TunedEngine engine : activeEngines) {
+                engine.reloadMedia();
+            }
+        });
     }
 
     @Override
@@ -58,12 +63,13 @@ public class TunedLiveWallpaperService extends WallpaperService {
         private float smoothY = 0.5f;
         private float lastSentX = -1f;
         private long lastSentMs = 0L;
+        private long lastFileModified = -1L;
         private boolean visible = true;
 
         @Override
         public void onCreate(SurfaceHolder surfaceHolder) {
             super.onCreate(surfaceHolder);
-            activeEngine = this;
+            activeEngines.add(this);
             sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
             if (sensorManager != null) {
                 rotationSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
@@ -73,9 +79,7 @@ public class TunedLiveWallpaperService extends WallpaperService {
 
         @Override
         public void onDestroy() {
-            if (activeEngine == this) {
-                activeEngine = null;
-            }
+            activeEngines.remove(this);
             unregisterSensor();
             releasePlayer();
             if (wallpaper != null && !wallpaper.isRecycled()) {
@@ -103,6 +107,7 @@ public class TunedLiveWallpaperService extends WallpaperService {
                 } catch (Exception ignored) {
                 }
             } else if (visible) {
+                checkFileUpdated();
                 drawFrame();
             }
         }
@@ -173,15 +178,21 @@ public class TunedLiveWallpaperService extends WallpaperService {
                 int xPixelOffset,
                 int yPixelOffset
         ) {
-            if (!Float.isNaN(xOffset)) {
+            // Keep wallpaper perfectly CENTERED when launcher reports non-scrolling (xOffsetStep == 0).
+            if (xOffsetStep > 0f && !Float.isNaN(xOffset)) {
                 launcherX = clamp(xOffset, 0f, 1f);
+            } else {
+                launcherX = 0.5f;
             }
-            if (!Float.isNaN(yOffset)) {
+            if (yOffsetStep > 0f && !Float.isNaN(yOffset)) {
                 launcherY = clamp(yOffset, 0f, 1f);
+            } else {
+                launcherY = 0.5f;
             }
             smoothX = clamp(launcherX + tiltX, 0f, 1f);
             smoothY = clamp(launcherY + tiltY, 0f, 1f);
             if (mediaPlayer == null) {
+                checkFileUpdated();
                 drawFrame();
             }
             maybeBroadcastOffset(smoothX, smoothY);
@@ -200,6 +211,13 @@ public class TunedLiveWallpaperService extends WallpaperService {
             }
         }
 
+        private void checkFileUpdated() {
+            File file = WallpaperRotator.getCurrentWallpaperFile(TunedLiveWallpaperService.this);
+            if (file.exists() && file.lastModified() != lastFileModified) {
+                reloadMedia();
+            }
+        }
+
         void reloadMedia() {
             int mode = WallpaperPrefs.getMediaMode(TunedLiveWallpaperService.this);
             String videoUriStr = WallpaperPrefs.getVideoUri(TunedLiveWallpaperService.this);
@@ -210,6 +228,7 @@ public class TunedLiveWallpaperService extends WallpaperService {
             releasePlayer();
             File file = WallpaperRotator.getCurrentWallpaperFile(TunedLiveWallpaperService.this);
             if (file.exists()) {
+                lastFileModified = file.lastModified();
                 Bitmap decoded = BitmapFactory.decodeFile(file.getAbsolutePath());
                 if (decoded != null) {
                     Bitmap old = wallpaper;
