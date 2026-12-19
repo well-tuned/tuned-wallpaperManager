@@ -3,6 +3,8 @@
 
     <uses-permission android:name="android.permission.SET_WALLPAPER" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <queries>
         <package android:name="com.tarek.tunedwidgets" />
@@ -30,6 +32,12 @@
             android:name=".WallpaperProvider"
             android:authorities="com.tarek.tunedwallpaper.provider"
             android:exported="true"
+            android:grantUriPermissions="true" />
+
+        <provider
+            android:name=".UpdateFileProvider"
+            android:authorities="com.tarek.tunedwallpaper.updater"
+            android:exported="false"
             android:grantUriPermissions="true" />
 
         <receiver

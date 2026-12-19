@@ -113,5 +113,17 @@
             android:textColor="#38BDF8"
             android:textSize="14sp"
             android:textStyle="bold" />
+
+        <Button
+            android:id="@+id/btn_check_update"
+            android:layout_width="match_parent"
+            android:layout_height="48dp"
+            android:layout_marginTop="10dp"
+            android:layout_marginBottom="16dp"
+            android:background="@drawable/btn_secondary_bg"
+            android:text="Check for Updates"
+            android:textAllCaps="false"
+            android:textColor="#E6E6EA"
+            android:textSize="14sp" />
     </LinearLayout>
 </ScrollView>

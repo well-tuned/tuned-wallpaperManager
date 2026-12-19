@@ -64,6 +64,8 @@ public class MainActivity extends Activity {
                 Toast.makeText(this, "tuned-widgets app is not installed", Toast.LENGTH_SHORT).show();
             }
         });
+
+        findViewById(R.id.btn_check_update).setOnClickListener(v -> AppUpdater.checkForUpdates(this));
     }
 
     @Override
