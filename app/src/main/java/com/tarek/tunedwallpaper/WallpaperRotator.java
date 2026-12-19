@@ -1,0 +1,190 @@
+package com.tarek.tunedwallpaper;
+
+import android.app.AlarmManager;
+import android.app.PendingIntent;
+import android.app.WallpaperManager;
+import android.content.Context;
+import android.content.Intent;
+import android.database.Cursor;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
+import android.provider.DocumentsContract;
+import android.util.DisplayMetrics;
+import android.view.WindowManager;
+
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+
+public final class WallpaperRotator {
+
+    public static final String ACTION_ROTATE_TICK = "com.tarek.tunedwallpaper.ACTION_ROTATE_TICK";
+    public static final String ACTION_WALLPAPER_CHANGED = "com.tarek.tunedwallpaper.ACTION_WALLPAPER_CHANGED";
+    public static final String WIDGETS_PACKAGE = "com.tarek.tunedwidgets";
+    public static final String CURRENT_FILE_NAME = "current_wallpaper.jpg";
+
+    public static final class ImageEntry {
+        public final Uri uri;
+        public final String name;
+
+        public ImageEntry(Uri uri, String name) {
+            this.uri = uri;
+            this.name = name;
+        }
+    }
+
+    private WallpaperRotator() {
+    }
+
+    public static File getCurrentWallpaperFile(Context context) {
+        return new File(context.getFilesDir(), CURRENT_FILE_NAME);
+    }
+
+    public static List<ImageEntry> listFolderImages(Context context) {
+        List<ImageEntry> results = new ArrayList<>();
+        String folderUriStr = WallpaperPrefs.getFolderUri(context);
+        if (folderUriStr == null || folderUriStr.isEmpty()) {
+            return results;
+        }
+
+        Uri treeUri = Uri.parse(folderUriStr);
+        Uri childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(
+                treeUri,
+                DocumentsContract.getTreeDocumentId(treeUri)
+        );
+
+        String[] projection = new String[]{
+                DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                DocumentsContract.Document.COLUMN_MIME_TYPE
+        };
+
+        try (Cursor cursor = context.getContentResolver().query(childrenUri, projection, null, null, null)) {
+            if (cursor == null) {
+                return results;
+            }
+            while (cursor.moveToNext()) {
+                String docId = cursor.getString(0);
+                String name = cursor.getString(1);
+                String mime = cursor.getString(2);
+                if (mime != null && mime.startsWith("image/")) {
+                    Uri docUri = DocumentsContract.buildDocumentUriUsingTree(treeUri, docId);
+                    results.add(new ImageEntry(docUri, name == null ? docId : name));
+                }
+            }
+        } catch (Exception ignored) {
+        }
+
+        results.sort(Comparator.comparing(e -> e.name.toLowerCase()));
+        return results;
+    }
+
+    public static boolean applyNextWallpaper(Context context) {
+        List<ImageEntry> images = listFolderImages(context);
+        if (images.isEmpty()) {
+            WallpaperPrefs.setCurrentState(context, -1, "No images in folder", 0);
+            return false;
+        }
+
+        int nextIndex = (WallpaperPrefs.getCurrentIndex(context) + 1) % images.size();
+        ImageEntry entry = images.get(nextIndex);
+
+        try {
+            Bitmap bitmap = decodeScaledBitmap(context, entry.uri);
+            if (bitmap == null) {
+                return false;
+            }
+
+            // Set system wallpaper.
+            WallpaperManager wm = WallpaperManager.getInstance(context);
+            wm.setBitmap(bitmap, null, true, WallpaperManager.FLAG_SYSTEM);
+
+            // Save local copy for ContentProvider bridge to tuned-widgets.
+            File outFile = getCurrentWallpaperFile(context);
+            try (FileOutputStream fos = new FileOutputStream(outFile)) {
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 88, fos);
+                fos.flush();
+            }
+
+            bitmap.recycle();
+            WallpaperPrefs.setCurrentState(context, nextIndex, entry.name, images.size());
+            notifyWidgetsApp(context);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    public static void notifyWidgetsApp(Context context) {
+        Intent intent = new Intent(ACTION_WALLPAPER_CHANGED);
+        intent.setPackage(WIDGETS_PACKAGE);
+        context.sendBroadcast(intent);
+    }
+
+    public static void scheduleRotation(Context context) {
+        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        if (am == null) {
+            return;
+        }
+
+        PendingIntent pi = createAlarmPendingIntent(context);
+        am.cancel(pi);
+
+        int minutes = WallpaperPrefs.getIntervalMinutes(context);
+        if (!WallpaperPrefs.isAutoRotateEnabled(context) || minutes <= 0 || WallpaperPrefs.getFolderUri(context) == null) {
+            return;
+        }
+
+        long intervalMs = minutes * 60L * 1000L;
+        long triggerAt = System.currentTimeMillis() + intervalMs;
+        am.setInexactRepeating(AlarmManager.RTC_WAKEUP, triggerAt, intervalMs, pi);
+    }
+
+    private static PendingIntent createAlarmPendingIntent(Context context) {
+        Intent intent = new Intent(context, RotationReceiver.class);
+        intent.setAction(ACTION_ROTATE_TICK);
+        return PendingIntent.getBroadcast(
+                context,
+                1001,
+                intent,
+                PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE
+        );
+    }
+
+    private static Bitmap decodeScaledBitmap(Context context, Uri uri) {
+        try {
+            DisplayMetrics dm = new DisplayMetrics();
+            WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+            if (wm != null) {
+                wm.getDefaultDisplay().getRealMetrics(dm);
+            }
+            int reqW = Math.max(720, dm.widthPixels > 0 ? dm.widthPixels : 1080);
+            int reqH = Math.max(1280, dm.heightPixels > 0 ? dm.heightPixels : 2400);
+
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            try (InputStream is = context.getContentResolver().openInputStream(uri)) {
+                if (is == null) return null;
+                BitmapFactory.decodeStream(is, null, bounds);
+            }
+
+            int sample = 1;
+            while (bounds.outWidth / sample > reqW * 2 || bounds.outHeight / sample > reqH * 2) {
+                sample *= 2;
+            }
+
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            try (InputStream is = context.getContentResolver().openInputStream(uri)) {
+                if (is == null) return null;
+                return BitmapFactory.decodeStream(is, null, opts);
+            }
+        } catch (Exception ignored) {
+            return null;
+        }
+    }
+}
