@@ -186,6 +186,12 @@ public class MainActivity extends Activity {
         intervalBtn.setText("Rotation: " + WallpaperPrefs.getIntervalLabel(interval));
         autoToggleBtn.setText(autoEnabled ? "Auto-Rotate: ON" : "Auto-Rotate: OFF");
 
+        Button liveBtn = findViewById(R.id.btn_set_live);
+        boolean liveActive = WallpaperRotator.isLiveWallpaperActive(this);
+        liveBtn.setText(liveActive
+                ? "Live Wallpaper Swipe Sync: ON"
+                : "Set as Live Wallpaper (Swipe Sync)");
+
         if (folderUri == null) {
             statusText.setText("Pick a wallpaper folder to link with Tuned Widgets");
             statusText.setTextColor(0xFFFFB4C8);

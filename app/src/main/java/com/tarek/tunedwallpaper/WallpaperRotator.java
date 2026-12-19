@@ -84,14 +84,27 @@ public final class WallpaperRotator {
         return results;
     }
 
+    public static boolean isLiveWallpaperActive(Context context) {
+        try {
+            WallpaperManager wm = WallpaperManager.getInstance(context);
+            android.app.WallpaperInfo info = wm.getWallpaperInfo();
+            return info != null && context.getPackageName().equals(info.getPackageName());
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     public static boolean applySingleImage(Context context, Uri imageUri) {
         try {
             Bitmap bitmap = decodeScaledBitmap(context, imageUri);
             if (bitmap == null) {
                 return false;
             }
-            WallpaperManager wm = WallpaperManager.getInstance(context);
-            wm.setBitmap(bitmap, null, true, WallpaperManager.FLAG_SYSTEM);
+            // Only overwrite system wallpaper with static bitmap if Live Wallpaper isn't active!
+            if (!isLiveWallpaperActive(context)) {
+                WallpaperManager wm = WallpaperManager.getInstance(context);
+                wm.setBitmap(bitmap, null, true, WallpaperManager.FLAG_SYSTEM);
+            }
 
             File outFile = getCurrentWallpaperFile(context);
             try (FileOutputStream fos = new FileOutputStream(outFile)) {
@@ -157,9 +170,11 @@ public final class WallpaperRotator {
                 return false;
             }
 
-            // Set system wallpaper.
-            WallpaperManager wm = WallpaperManager.getInstance(context);
-            wm.setBitmap(bitmap, null, true, WallpaperManager.FLAG_SYSTEM);
+            // Only overwrite system wallpaper with static bitmap if Live Wallpaper isn't active!
+            if (!isLiveWallpaperActive(context)) {
+                WallpaperManager wm = WallpaperManager.getInstance(context);
+                wm.setBitmap(bitmap, null, true, WallpaperManager.FLAG_SYSTEM);
+            }
 
             // Save local copy for ContentProvider bridge to tuned-widgets.
             File outFile = getCurrentWallpaperFile(context);
