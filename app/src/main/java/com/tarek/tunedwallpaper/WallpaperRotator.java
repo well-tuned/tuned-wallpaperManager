@@ -84,6 +84,26 @@ public final class WallpaperRotator {
         return results;
     }
 
+    public static boolean disableLiveWallpaper(Context context) {
+        try {
+            File file = getCurrentWallpaperFile(context);
+            if (!file.exists()) {
+                return false;
+            }
+            Bitmap bmp = BitmapFactory.decodeFile(file.getAbsolutePath());
+            if (bmp == null) {
+                return false;
+            }
+            WallpaperManager wm = WallpaperManager.getInstance(context);
+            wm.setBitmap(bmp, null, true, WallpaperManager.FLAG_SYSTEM);
+            bmp.recycle();
+            notifyWidgetsApp(context);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     public static boolean isLiveWallpaperActive(Context context) {
         try {
             WallpaperManager wm = WallpaperManager.getInstance(context);

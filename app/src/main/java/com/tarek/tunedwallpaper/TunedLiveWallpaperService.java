@@ -5,6 +5,10 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Rect;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.service.wallpaper.WallpaperService;
@@ -13,10 +17,10 @@ import android.view.SurfaceHolder;
 import java.io.File;
 
 /**
- * Live Wallpaper that renders:
- * - Image wallpapers (single or folder rotation) with smooth parallax scrolling
- * - Looping muted video wallpapers via MediaPlayer
- * And broadcasts real-time launcher swipe offsets (xOffset/yOffset) to tuned-widgets.
+ * Hybrid Live Wallpaper inspired by open-source parallax engines (LiveSlider / Pallax / Beleco):
+ * - Combines launcher onOffsetsChanged() swipe offsets with SensorManager TYPE_ROTATION_VECTOR
+ *   so parallax works smoothly even on Xiaomi HyperOS where wallpaper scrolling is often locked.
+ * - Also supports muted looping video wallpapers via MediaPlayer.
  */
 public class TunedLiveWallpaperService extends WallpaperService {
 
@@ -38,11 +42,20 @@ public class TunedLiveWallpaperService extends WallpaperService {
         return new TunedEngine();
     }
 
-    private class TunedEngine extends Engine {
+    private class TunedEngine extends Engine implements SensorEventListener {
         private Bitmap wallpaper;
         private MediaPlayer mediaPlayer;
-        private float xOffset = 0.5f;
-        private float yOffset = 0.5f;
+        private SensorManager sensorManager;
+        private Sensor rotationSensor;
+        private final float[] rotationMatrix = new float[9];
+        private final float[] orientation = new float[3];
+
+        private float launcherX = 0.5f;
+        private float launcherY = 0.5f;
+        private float tiltX = 0f;
+        private float tiltY = 0f;
+        private float smoothX = 0.5f;
+        private float smoothY = 0.5f;
         private float lastSentX = -1f;
         private long lastSentMs = 0L;
         private boolean visible = true;
@@ -51,6 +64,10 @@ public class TunedLiveWallpaperService extends WallpaperService {
         public void onCreate(SurfaceHolder surfaceHolder) {
             super.onCreate(surfaceHolder);
             activeEngine = this;
+            sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
+            if (sensorManager != null) {
+                rotationSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
+            }
             reloadMedia();
         }
 
@@ -59,6 +76,7 @@ public class TunedLiveWallpaperService extends WallpaperService {
             if (activeEngine == this) {
                 activeEngine = null;
             }
+            unregisterSensor();
             releasePlayer();
             if (wallpaper != null && !wallpaper.isRecycled()) {
                 wallpaper.recycle();
@@ -70,6 +88,11 @@ public class TunedLiveWallpaperService extends WallpaperService {
         @Override
         public void onVisibilityChanged(boolean visible) {
             this.visible = visible;
+            if (visible) {
+                registerSensor();
+            } else {
+                unregisterSensor();
+            }
             if (mediaPlayer != null) {
                 try {
                     if (visible) {
@@ -82,6 +105,42 @@ public class TunedLiveWallpaperService extends WallpaperService {
             } else if (visible) {
                 drawFrame();
             }
+        }
+
+        private void registerSensor() {
+            if (sensorManager != null && rotationSensor != null) {
+                sensorManager.registerListener(this, rotationSensor, SensorManager.SENSOR_DELAY_UI);
+            }
+        }
+
+        private void unregisterSensor() {
+            if (sensorManager != null) {
+                sensorManager.unregisterListener(this);
+            }
+        }
+
+        @Override
+        public void onSensorChanged(SensorEvent event) {
+            if (!visible || mediaPlayer != null || event.sensor.getType() != Sensor.TYPE_ROTATION_VECTOR) {
+                return;
+            }
+            SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values);
+            SensorManager.getOrientation(rotationMatrix, orientation);
+
+            // Roll -> horizontal parallax, Pitch -> subtle vertical parallax
+            tiltX = clamp(-orientation[2] * 0.65f, -0.5f, 0.5f);
+            tiltY = clamp((orientation[1] + 0.55f) * 0.35f, -0.35f, 0.35f);
+
+            float targetX = clamp(launcherX + tiltX, 0f, 1f);
+            float targetY = clamp(launcherY + tiltY, 0f, 1f);
+            smoothX += (targetX - smoothX) * 0.18f;
+            smoothY += (targetY - smoothY) * 0.18f;
+            drawFrame();
+            maybeBroadcastOffset(smoothX, smoothY);
+        }
+
+        @Override
+        public void onAccuracyChanged(Sensor sensor, int accuracy) {
         }
 
         @Override
@@ -100,6 +159,7 @@ public class TunedLiveWallpaperService extends WallpaperService {
 
         @Override
         public void onSurfaceDestroyed(SurfaceHolder holder) {
+            unregisterSensor();
             releasePlayer();
             super.onSurfaceDestroyed(holder);
         }
@@ -113,23 +173,30 @@ public class TunedLiveWallpaperService extends WallpaperService {
                 int xPixelOffset,
                 int yPixelOffset
         ) {
-            this.xOffset = xOffset;
-            this.yOffset = yOffset;
+            if (!Float.isNaN(xOffset)) {
+                launcherX = clamp(xOffset, 0f, 1f);
+            }
+            if (!Float.isNaN(yOffset)) {
+                launcherY = clamp(yOffset, 0f, 1f);
+            }
+            smoothX = clamp(launcherX + tiltX, 0f, 1f);
+            smoothY = clamp(launcherY + tiltY, 0f, 1f);
             if (mediaPlayer == null) {
                 drawFrame();
             }
+            maybeBroadcastOffset(smoothX, smoothY);
+        }
 
+        private void maybeBroadcastOffset(float x, float y) {
             long now = System.currentTimeMillis();
-            if (Math.abs(xOffset - lastSentX) >= 0.015f || now - lastSentMs >= 160L) {
-                if (Math.abs(xOffset - lastSentX) >= 0.005f) {
-                    lastSentX = xOffset;
-                    lastSentMs = now;
-                    Intent intent = new Intent(ACTION_WALLPAPER_OFFSET);
-                    intent.setPackage(WallpaperRotator.WIDGETS_PACKAGE);
-                    intent.putExtra(EXTRA_X_OFFSET, xOffset);
-                    intent.putExtra(EXTRA_Y_OFFSET, yOffset);
-                    sendBroadcast(intent);
-                }
+            if (Math.abs(x - lastSentX) >= 0.025f && now - lastSentMs >= 180L) {
+                lastSentX = x;
+                lastSentMs = now;
+                Intent intent = new Intent(ACTION_WALLPAPER_OFFSET);
+                intent.setPackage(WallpaperRotator.WIDGETS_PACKAGE);
+                intent.putExtra(EXTRA_X_OFFSET, x);
+                intent.putExtra(EXTRA_Y_OFFSET, y);
+                sendBroadcast(intent);
             }
         }
 
@@ -213,13 +280,14 @@ public class TunedLiveWallpaperService extends WallpaperService {
                     int bw = wallpaper.getWidth();
                     int bh = wallpaper.getHeight();
 
-                    float scale = Math.max((float) cw / (float) bw, (float) ch / (float) bh);
-                    int srcW = Math.round(cw / scale);
-                    int srcH = Math.round(ch / scale);
+                    // Slight zoom (1.08x) so gyroscope parallax always has clean overflow room without black borders.
+                    float scale = Math.max((float) cw / (float) bw, (float) ch / (float) bh) * 1.08f;
+                    int srcW = Math.min(bw, Math.round(cw / scale));
+                    int srcH = Math.min(bh, Math.round(ch / scale));
                     int maxLeft = Math.max(0, bw - srcW);
                     int maxTop = Math.max(0, bh - srcH);
-                    int left = Math.round(maxLeft * Math.max(0f, Math.min(1f, xOffset)));
-                    int top = Math.round(maxTop * Math.max(0f, Math.min(1f, yOffset)));
+                    int left = Math.round(maxLeft * smoothX);
+                    int top = Math.round(maxTop * smoothY);
 
                     Rect src = new Rect(left, top, Math.min(bw, left + srcW), Math.min(bh, top + srcH));
                     Rect dst = new Rect(0, 0, cw, ch);
@@ -234,6 +302,10 @@ public class TunedLiveWallpaperService extends WallpaperService {
                     }
                 }
             }
+        }
+
+        private float clamp(float v, float min, float max) {
+            return Math.max(min, Math.min(max, v));
         }
     }
 }

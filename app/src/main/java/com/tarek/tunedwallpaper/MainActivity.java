@@ -77,12 +77,18 @@ public class MainActivity extends Activity {
         });
 
         findViewById(R.id.btn_set_live).setOnClickListener(v -> {
-            Intent intent = new Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER);
-            intent.putExtra(
-                    WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
-                    new ComponentName(this, TunedLiveWallpaperService.class)
-            );
-            startActivity(intent);
+            if (WallpaperRotator.isLiveWallpaperActive(this)) {
+                boolean ok = WallpaperRotator.disableLiveWallpaper(this);
+                Toast.makeText(this, ok ? "Switched back to Static Wallpaper" : "Failed to switch back", Toast.LENGTH_SHORT).show();
+                updateUI();
+            } else {
+                Intent intent = new Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER);
+                intent.putExtra(
+                        WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                        new ComponentName(this, TunedLiveWallpaperService.class)
+                );
+                startActivity(intent);
+            }
         });
 
         openWidgetsBtn.setOnClickListener(v -> {
@@ -189,8 +195,8 @@ public class MainActivity extends Activity {
         Button liveBtn = findViewById(R.id.btn_set_live);
         boolean liveActive = WallpaperRotator.isLiveWallpaperActive(this);
         liveBtn.setText(liveActive
-                ? "Live Wallpaper Swipe Sync: ON"
-                : "Set as Live Wallpaper (Swipe Sync)");
+                ? "Disable Live Wallpaper (Back to Static)"
+                : "Set as Live Wallpaper (3D Parallax)");
 
         if (folderUri == null) {
             statusText.setText("Pick a wallpaper folder to link with Tuned Widgets");
