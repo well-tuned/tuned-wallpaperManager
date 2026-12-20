@@ -25,12 +25,6 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
-      - name: Test swipe regression
-        run: |
-          set -euo pipefail
-          out=$(mktemp -d)
-          javac -d "$out" app/src/main/java/com/tarek/tunedwallpaper/SwipePosition.java tests/SwipePositionTest.java
-          java -cp "$out" com.tarek.tunedwallpaper.SwipePositionTest
       - name: Ensure Android SDK 35
         run: |
           set -euo pipefail

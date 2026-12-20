@@ -10,8 +10,8 @@ android {
         applicationId = "com.tarek.tunedwallpaper"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.10.1"
+        versionCode = 13
+        versionName = "1.10.2"
     }
 
     // Release signing is deliberately independent from machine-local Android debug keys.
