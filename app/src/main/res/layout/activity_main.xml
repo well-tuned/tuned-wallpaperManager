@@ -2,7 +2,7 @@
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#0D0D14"
+    android:background="#101014"
     android:fillViewport="true"
     android:fitsSystemWindows="true">
 
@@ -16,7 +16,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:text="Tuned WallpaperManager"
+            android:text="Tuned Wallpaper"
             android:textColor="#FFFFFFFF"
             android:textSize="28sp"
             android:textStyle="bold" />
@@ -55,7 +55,7 @@
             android:layout_height="52dp"
             android:layout_marginTop="20dp"
             android:background="@drawable/btn_primary_bg"
-            android:text="Pick Wallpaper Folder"
+            android:text="Choose Album"
             android:textAllCaps="false"
             android:textColor="#FFFFFFFF"
             android:textSize="15sp"
@@ -74,7 +74,7 @@
                 android:layout_marginEnd="5dp"
                 android:layout_weight="1"
                 android:background="@drawable/btn_secondary_bg"
-                android:text="Pick Single Image"
+                android:text="Choose Photo"
                 android:textAllCaps="false"
                 android:textColor="#FFFFFFFF"
                 android:textSize="13sp" />
@@ -86,7 +86,7 @@
                 android:layout_marginStart="5dp"
                 android:layout_weight="1"
                 android:background="@drawable/btn_secondary_bg"
-                android:text="Pick Video Wallpaper"
+                android:text="Choose Video"
                 android:textAllCaps="false"
                 android:textColor="#FFFFFFFF"
                 android:textSize="13sp" />

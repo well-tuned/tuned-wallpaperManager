@@ -204,6 +204,7 @@ public final class WallpaperRotator {
             }
 
             bitmap.recycle();
+            WallpaperPrefs.setMediaMode(context, WallpaperPrefs.MODE_FOLDER);
             WallpaperPrefs.setCurrentState(context, nextIndex, entry.name, images.size());
             TunedLiveWallpaperService.reloadWallpaperIfRunning();
             notifyWidgetsApp(context);

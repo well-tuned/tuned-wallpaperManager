@@ -37,6 +37,7 @@ public class MainActivity extends Activity {
         statusText = findViewById(R.id.status_text);
         folderInfoText = findViewById(R.id.folder_info_text);
         previewImage = findViewById(R.id.wallpaper_preview);
+        previewImage.setClipToOutline(true);
         Button pickFolderBtn = findViewById(R.id.btn_pick_folder);
         intervalBtn = findViewById(R.id.btn_interval);
         Button nextBtn = findViewById(R.id.btn_next_wallpaper);
@@ -129,7 +130,10 @@ public class MainActivity extends Activity {
             new Thread(() -> {
                 boolean ok = WallpaperRotator.applySingleImage(this, uri);
                 runOnUiThread(() -> {
-                    Toast.makeText(this, ok ? "Image set & synced to Tuned Widgets" : "Failed to load image", Toast.LENGTH_SHORT).show();
+                    if (ok && !WallpaperRotator.isLiveWallpaperActive(this)) {
+                        findViewById(R.id.btn_set_live).performClick();
+                    }
+                    Toast.makeText(this, ok ? "Photo synced to Tuned Widgets" : "Failed to load image", Toast.LENGTH_SHORT).show();
                     updateUI();
                 });
             }).start();
@@ -195,8 +199,8 @@ public class MainActivity extends Activity {
         Button liveBtn = findViewById(R.id.btn_set_live);
         boolean liveActive = WallpaperRotator.isLiveWallpaperActive(this);
         liveBtn.setText(liveActive
-                ? "Disable Live Wallpaper (Back to Static)"
-                : "Set as Live Wallpaper (3D Parallax)");
+                ? "Turn off Glass Sync"
+                : "Enable Glass Sync");
 
         if (folderUri == null) {
             statusText.setText("Pick a wallpaper folder to link with Tuned Widgets");
@@ -205,9 +209,9 @@ public class MainActivity extends Activity {
         } else {
             int total = WallpaperPrefs.getTotalCount(this);
             String current = WallpaperPrefs.getCurrentName(this);
-            statusText.setText("Linked to Tuned Widgets (Liquid Glass Ready)");
+            statusText.setText("Linked to Tuned Widgets");
             statusText.setTextColor(0xFF4ADE80);
-            folderInfoText.setText("Current: " + current + (total > 0 ? " (" + total + " images)" : ""));
+            folderInfoText.setText(total > 1 ? total + " photos  ·  " + (autoEnabled ? WallpaperPrefs.getIntervalLabel(interval) : "Paused") : current);
         }
 
         File file = WallpaperRotator.getCurrentWallpaperFile(this);

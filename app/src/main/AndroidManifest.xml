@@ -6,6 +6,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
+    <permission android:name="com.tarek.tunedwallpaper.SYNC" android:protectionLevel="signature" />
+    <uses-permission android:name="com.tarek.tunedwallpaper.SYNC" />
     <queries>
         <package android:name="com.tarek.tunedwidgets" />
     </queries>
