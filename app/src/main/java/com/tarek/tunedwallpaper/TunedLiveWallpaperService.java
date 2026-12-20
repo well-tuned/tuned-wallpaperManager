@@ -51,25 +51,29 @@ public class TunedLiveWallpaperService extends WallpaperService {
         private Bitmap wallpaper;
         private MediaPlayer mediaPlayer;
         private long lastFileModified = -1L;
-        private boolean visible = true;
+        private boolean visible;
         private static final String SYNC = "com.tarek.tunedwallpaper.SYNC";
         private static final String GLASS = "com.tarek.tunedwallpaper.GLASS";
         private LiveGlassRenderer glass;
         private boolean receiverRegistered;
         private float travel, lastOffset = 0.5f, anchorOffset = 0.5f;
+        private boolean haveOffset, offsetMoving, offsetsDuringTouch;
+        private float offsetStep;
+        private boolean preferHardware = Build.VERSION.SDK_INT >= 33;
+        private boolean runtimeShaderFailed;
         private ValueAnimator settle;
         private boolean lastReady;
         private long lastAck = -1;
         private final Paint photoPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
         private final BroadcastReceiver glassReceiver = new BroadcastReceiver() {
             @Override public void onReceive(Context context, Intent intent) {
-                if (glass == null || isPreview()) return;
+                if (glass == null || isPreview() || !visible) return;
                 int oldPage = glass.page();
                 boolean hadPanels = glass.hasPanels();
                 try {
                     android.graphics.Rect frame = getSurfaceHolder().getSurfaceFrame();
                     glass.configure(intent, frame.width(), frame.height());
-                    if (!hadPanels || oldPage != glass.page() || (!dragging && settle == null)) {
+                    if (!hadPanels || oldPage != glass.page() || (!dragging && !offsetMoving && settle == null)) {
                         stopSettling();
                         travel = 0f;
                         anchorOffset = lastOffset;
@@ -102,7 +106,7 @@ public class TunedLiveWallpaperService extends WallpaperService {
         public void onDestroy() {
             mainHandler.removeCallbacks(publish);
             stopSettling();
-            acknowledge(false, true);
+            if (visible) acknowledge(false, true);
             if (receiverRegistered) TunedLiveWallpaperService.this.unregisterReceiver(glassReceiver);
             if (glass != null) glass.clear();
             activeEngines.remove(this);
@@ -119,6 +123,7 @@ public class TunedLiveWallpaperService extends WallpaperService {
             this.visible = visible;
             if (!visible) {
                 dragging = false;
+                offsetMoving = false;
                 stopSettling();
                 travel = 0f;
                 mainHandler.removeCallbacks(publish);
@@ -135,12 +140,16 @@ public class TunedLiveWallpaperService extends WallpaperService {
             } else if (visible) {
                 checkFileUpdated();
                 renderAndAck(false);
+                // Rebind/resume can happen without receiving any launcher offset.
+                scheduleSettled(80);
             }
         }
 
         @Override
         public void onSurfaceCreated(SurfaceHolder holder) {
             super.onSurfaceCreated(holder);
+            preferHardware = Build.VERSION.SDK_INT >= 33;
+            runtimeShaderFailed = false;
             reloadMedia();
         }
 
@@ -149,13 +158,14 @@ public class TunedLiveWallpaperService extends WallpaperService {
             super.onSurfaceChanged(holder, format, width, height);
             if (mediaPlayer == null) {
                 renderAndAck(false);
+                if (visible) scheduleSettled(80);
             }
         }
 
         @Override
         public void onSurfaceDestroyed(SurfaceHolder holder) {
             releasePlayer();
-            acknowledge(false, false);
+            if (visible) acknowledge(false, false);
             super.onSurfaceDestroyed(holder);
         }
 
@@ -172,12 +182,22 @@ public class TunedLiveWallpaperService extends WallpaperService {
             }
         }
 
+        private void scheduleSettled(long delay) {
+            mainHandler.removeCallbacks(publish);
+            mainHandler.postDelayed(publish, delay);
+        }
+
         private void signalSwipe(boolean moving) {
             if (isPreview() || !visible) return;
             Intent frame = new Intent(ACTION_WALLPAPER_OFFSET);
             frame.setPackage(WallpaperRotator.WIDGETS_PACKAGE);
             frame.putExtra("travel", travel).putExtra("dragging", moving);
             frame.putExtra(EXTRA_X_OFFSET, lastOffset).putExtra(EXTRA_Y_OFFSET, 0.5f);
+            if (offsetStep > 0f && offsetStep <= 1f) {
+                int count = SwipePosition.count(offsetStep);
+                int page = SwipePosition.page(lastOffset, offsetStep);
+                frame.putExtra("page", page).putExtra("count", count);
+            }
             sendBroadcast(frame, SYNC);
         }
 
@@ -187,46 +207,61 @@ public class TunedLiveWallpaperService extends WallpaperService {
             switch (event.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     stopSettling();
+                    dragging = false;
+                    offsetsDuringTouch = false;
                     downX = event.getX(); downY = event.getY();
+                    lastFrame = 0;
+                    scheduleSettled(350);
                     break;
                 case MotionEvent.ACTION_MOVE:
                     float dx = event.getX() - downX;
                     if (!dragging && (Math.abs(dx) < 24 || Math.abs(dx) < Math.abs(event.getY() - downY))) return;
                     dragging = true;
-                    mainHandler.removeCallbacks(publish);
-                    travel = Math.max(-1f, Math.min(1f, dx / Math.max(1, getSurfaceHolder().getSurfaceFrame().width())));
-                    if (event.getEventTime() - lastFrame >= 16) {
-                        lastFrame = event.getEventTime();
-                        if (glass != null && glass.hasPanels()) renderAndAck(false);
+                    // Prefer the launcher's exact animated offsets; touch is a backup
+                    // for launchers that keep their wallpaper centered at a constant offset.
+                    if (!offsetsDuringTouch) {
+                        int width = glass != null && glass.hasPanels() ? glass.screenWidth()
+                                : getSurfaceHolder().getSurfaceFrame().width();
+                        travel = SwipePosition.clamp(dx / Math.max(1, width));
+                        if (event.getEventTime() - lastFrame >= 16) {
+                            lastFrame = event.getEventTime();
+                            if (glass != null && glass.hasPanels()) renderAndAck(false);
+                        }
                     }
-                    if (event.getEventTime() - lastSignal >= 48) {
+                    if (event.getEventTime() - lastSignal >= 40) {
                         lastSignal = event.getEventTime();
                         signalSwipe(true);
                     }
+                    // Recover even if the launcher does not deliver an UP/CANCEL.
+                    scheduleSettled(350);
                     break;
                 case MotionEvent.ACTION_CANCEL:
                 case MotionEvent.ACTION_UP:
-                    if (dragging) {
-                        dragging = false;
-                        mainHandler.removeCallbacks(publish);
-                        float target = event.getActionMasked() == MotionEvent.ACTION_CANCEL || Math.abs(travel) < 0.35f ? 0f : Math.signum(travel);
-                        if (glass != null && (glass.page() + (int)(-target) < 1 || glass.page() + (int)(-target) > glass.count())) target = 0f;
-                        stopSettling();
-                        settle = ValueAnimator.ofFloat(travel, target);
-                        settle.setDuration(160);
-                        settle.setInterpolator(new DecelerateInterpolator());
-                        settle.addUpdateListener(anim -> {
-                            travel = (float) anim.getAnimatedValue();
-                            if (glass != null && glass.hasPanels()) renderAndAck(false);
-                        });
-                        settle.addListener(new android.animation.AnimatorListenerAdapter() {
-                            @Override public void onAnimationEnd(android.animation.Animator animator) {
-                                settle = null;
-                                mainHandler.postDelayed(publish, 25);
-                            }
-                        });
-                        settle.start();
+                    boolean wasDragging = dragging;
+                    dragging = false;
+                    if (!wasDragging || offsetsDuringTouch || offsetMoving) {
+                        scheduleSettled(120);
+                        return;
                     }
+                    float target = event.getActionMasked() == MotionEvent.ACTION_CANCEL || Math.abs(travel) < 0.25f
+                            ? 0f : Math.signum(travel);
+                    if (glass != null && (glass.page() + (int)(-target) < 1 || glass.page() + (int)(-target) > glass.count())) target = 0f;
+                    mainHandler.removeCallbacks(publish);
+                    stopSettling();
+                    settle = ValueAnimator.ofFloat(travel, target);
+                    settle.setDuration(140);
+                    settle.setInterpolator(new DecelerateInterpolator());
+                    settle.addUpdateListener(anim -> {
+                        travel = (float) anim.getAnimatedValue();
+                        if (glass != null && glass.hasPanels()) renderAndAck(false);
+                    });
+                    settle.addListener(new android.animation.AnimatorListenerAdapter() {
+                        @Override public void onAnimationEnd(android.animation.Animator animator) {
+                            settle = null;
+                            scheduleSettled(30);
+                        }
+                    });
+                    settle.start();
                     break;
             }
         }
@@ -234,19 +269,37 @@ public class TunedLiveWallpaperService extends WallpaperService {
         @Override
         public void onOffsetsChanged(float xOffset, float yOffset, float xOffsetStep,
                 float yOffsetStep, int xPixelOffset, int yPixelOffset) {
-            lastOffset = xOffset;
-            if (dragging || settle != null) return;
-            if (glass != null && glass.hasPanels() && xOffsetStep > 0f) {
-                travel = Math.max(-1f, Math.min(1f, (anchorOffset - xOffset) / xOffsetStep));
-                renderAndAck(false);
+            // Some launchers repeatedly report the same offset. A duplicate callback
+            // is not a swipe and must not freeze accessibility scanning.
+            if (!Float.isFinite(xOffset) || !visible || isPreview() || mediaPlayer != null) return;
+            boolean first = !haveOffset;
+            boolean changed = !first && SwipePosition.changed(lastOffset, xOffset);
+            if (first) {
+                haveOffset = true;
+                anchorOffset = xOffset;
             }
-            mainHandler.removeCallbacks(publish);
+            lastOffset = xOffset;
+            if (Float.isFinite(xOffsetStep) && xOffsetStep > 0f && xOffsetStep <= 1f) offsetStep = xOffsetStep;
+            if (!changed || offsetStep <= 0f) {
+                if (first && !dragging && !offsetMoving && settle == null) scheduleSettled(100);
+                return;
+            }
+            offsetMoving = true;
+            offsetsDuringTouch = dragging || offsetsDuringTouch;
+            stopSettling();
+            travel = SwipePosition.travel(anchorOffset, xOffset, offsetStep);
+            if (glass != null && glass.hasPanels()) renderAndAck(false);
             signalSwipe(true);
-            mainHandler.postDelayed(publish, 90);
+            scheduleSettled(120);
         }
 
         private final Runnable publish = () -> {
-            if (isPreview() || mediaPlayer != null || wallpaper == null || !visible) return;
+            if (isPreview() || !visible) return;
+            dragging = false;
+            offsetMoving = false;
+            offsetsDuringTouch = false;
+            // Keep the final travel until the widgets confirm their new page/bounds,
+            // so the panel does not jump back halfway through the launcher animation.
             signalSwipe(false);
         };
 
@@ -321,7 +374,7 @@ public class TunedLiveWallpaperService extends WallpaperService {
         }
 
         private void acknowledge(boolean ready, boolean force) {
-            if (glass == null || glass.sequence() < 0) return;
+            if (glass == null || glass.sequence() < 0 || !visible) return;
             if (!force && lastAck == glass.sequence() && lastReady == ready) return;
             Intent reply = new Intent("com.tarek.tunedwallpaper.GLASS_READY")
                     .setPackage(WallpaperRotator.WIDGETS_PACKAGE);
@@ -355,20 +408,31 @@ public class TunedLiveWallpaperService extends WallpaperService {
             boolean ready = false;
             try {
                 boolean optical = glass != null && glass.hasPanels() && wallpaper != null && !wallpaper.isRecycled();
-                if (optical) {
+                if (preferHardware) {
                     try { canvas = holder.lockHardwareCanvas(); }
-                    catch (Exception e) { Log.w("TunedLiveGlass", "Hardware canvas unavailable", e); }
+                    catch (Exception e) {
+                        preferHardware = false;
+                        Log.w("TunedLiveGlass", "Hardware canvas unavailable; using canvas glass", e);
+                    }
                 }
                 if (canvas == null) canvas = holder.lockCanvas();
                 if (canvas == null) return false;
                 drawPhoto(canvas);
-                if (optical && canvas.isHardwareAccelerated()) {
-                    try {
-                        glass.draw(canvas, wallpaper, travel, getResources().getDisplayMetrics().density);
+                if (optical) {
+                    float density = getResources().getDisplayMetrics().density;
+                    if (canvas.isHardwareAccelerated() && !runtimeShaderFailed) {
+                        try {
+                            glass.draw(canvas, wallpaper, travel, density);
+                            ready = true;
+                        } catch (Exception e) {
+                            runtimeShaderFailed = true;
+                            Log.w("TunedLiveGlass", "Runtime shader unavailable; using canvas glass", e);
+                            drawPhoto(canvas);
+                        }
+                    }
+                    if (!ready) {
+                        glass.drawFallback(canvas, wallpaper, travel, density);
                         ready = true;
-                    } catch (Exception e) {
-                        Log.w("TunedLiveGlass", "Falling back to widget-rendered glass", e);
-                        drawPhoto(canvas);
                     }
                 }
             } catch (Exception e) {

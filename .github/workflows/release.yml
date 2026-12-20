@@ -2,6 +2,11 @@ name: Signed Android release
 
 on:
   workflow_dispatch:
+    inputs:
+      sdk_only:
+        description: "Use the pinned Android SDK directly when Gradle/Maven is unavailable"
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
@@ -20,6 +25,12 @@ jobs:
         with:
           distribution: temurin
           java-version: "17"
+      - name: Test swipe regression
+        run: |
+          set -euo pipefail
+          out=$(mktemp -d)
+          javac -d "$out" app/src/main/java/com/tarek/tunedwallpaper/SwipePosition.java tests/SwipePositionTest.java
+          java -cp "$out" com.tarek.tunedwallpaper.SwipePositionTest
       - name: Ensure Android SDK 35
         run: |
           set -euo pipefail
@@ -51,7 +62,11 @@ jobs:
           printf '%s' "$KEYSTORE_B64" | base64 --decode > "$TUNED_RELEASE_KEYSTORE_PATH"
           trap 'rm -f "$TUNED_RELEASE_KEYSTORE_PATH"' EXIT
           chmod +x gradlew
-          ./gradlew --no-daemon clean assembleRelease
+          if [[ "${{ inputs.sdk_only }}" == "true" ]]; then
+            bash scripts/build-signed-sdk-only.sh
+          else
+            ./gradlew --no-daemon clean assembleRelease
+          fi
       - name: Verify signature and package
         id: apk
         run: |
