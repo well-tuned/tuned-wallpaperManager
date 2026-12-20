@@ -1,0 +1,86 @@
+name: Signed Android release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  signed-apk:
+    runs-on: ubuntu-latest
+    env:
+      EXPECTED_CERT_SHA256: "58c20b8c0ce80e53a209612fedbb2a676915e41027a9489e0febc54f7e636e5b"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Ensure Android SDK 35
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+      - name: Build with shared release signing key
+        env:
+          KEYSTORE_B64: ${{ secrets.TUNED_RELEASE_KEYSTORE_B64 }}
+          TUNED_RELEASE_STORE_PASSWORD: ${{ secrets.TUNED_RELEASE_STORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          test -n "$KEYSTORE_B64" && test -n "$TUNED_RELEASE_STORE_PASSWORD"
+          umask 077
+          export TUNED_RELEASE_KEYSTORE_PATH="$RUNNER_TEMP/tuned-release.p12"
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$TUNED_RELEASE_KEYSTORE_PATH"
+          trap 'rm -f "$TUNED_RELEASE_KEYSTORE_PATH"' EXIT
+          chmod +x gradlew
+          ./gradlew --no-daemon clean assembleRelease
+      - name: Verify signature and package
+        id: apk
+        run: |
+          set -euo pipefail
+          apk=app/build/outputs/apk/release/app-release.apk
+          sdk_tools="$ANDROID_HOME/build-tools/35.0.0"
+          actual=$("$sdk_tools/apksigner" verify --print-certs "$apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          test "$actual" = "$EXPECTED_CERT_SHA256"
+          package=$("$sdk_tools/aapt" dump badging "$apk" | sed -n "s/^package: name='\([^']*\)'.*/\1/p")
+          test "$package" = "com.tarek.tunedwallpaper"
+          version=$("$sdk_tools/aapt" dump badging "$apk" | sed -n "s/^package:.*versionName='\([^']*\)'.*/\1/p")
+          test -n "$version"
+          mkdir -p dist
+          cp "$apk" "dist/tuned-wallpaper-manager-v$version.apk"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tuned-wallpaper-manager-signed-apk
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 30
+    outputs:
+      version: ${{ steps.apk.outputs.version }}
+
+  prepare-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: signed-apk
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tuned-wallpaper-manager-signed-apk
+          path: dist
+      - name: Create a signed draft without overwriting a release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ needs.signed-apk.outputs.version }}
+        run: |
+          set -euo pipefail
+          test "$TAG" = "v$VERSION"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release already exists; signed APK is available as a workflow artifact."
+          else
+            gh release create "$TAG" dist/*.apk --verify-tag --draft --title "$TAG" --generate-notes
+          fi
