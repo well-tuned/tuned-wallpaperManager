@@ -7,6 +7,10 @@ import android.graphics.BitmapFactory;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Matrix;
+import android.graphics.LinearGradient;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
+import android.graphics.RectF;
 import android.graphics.Paint;
 import android.graphics.RuntimeShader;
 import android.graphics.Shader;
@@ -76,6 +80,7 @@ final class LiveGlassRenderer {
     boolean hasPanels() { return !panels.isEmpty(); }
     int page() { return page; }
     int count() { return count; }
+    int screenWidth() { return screenWidth; }
 
     int[] styles() {
         int[] ids = new int[panels.size()];
@@ -166,4 +171,63 @@ final class LiveGlassRenderer {
         }
         paint.setShader(null);
     }
+    /**
+     * Canvas-compatible optical fallback. If AGSL is unavailable, sample the same live
+     * wallpaper with a mild lens magnification and real glyph alpha, on every swipe frame.
+     * Unlike a cached widget screenshot, the sample follows the current panel position.
+     */
+    void drawFallback(Canvas canvas, Bitmap wallpaper, float travel, float density) {
+        if (!hasPanels() || wallpaper == null || wallpaper.isRecycled()) return;
+        float cw=canvas.getWidth(), ch=canvas.getHeight();
+        float scale=Math.max(cw/wallpaper.getWidth(), ch/wallpaper.getHeight());
+        float sx=cw/screenWidth, sy=ch/screenHeight;
+        Paint lensPaint=new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        Paint overlay=new Paint(Paint.ANTI_ALIAS_FLAG);
+        Paint maskPaint=new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+        maskPaint.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.DST_IN));
+        BitmapShader photo=new BitmapShader(wallpaper, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+        Matrix matrix=new Matrix();
+        for (Panel p : panels) {
+            float x=p.left*sx+(p.page-page+travel)*cw, y=p.top*sy;
+            float w=(p.right-p.left)*sx, h=(p.bottom-p.top)*sy;
+            if (w<=0 || h<=0 || x+w<=0 || x>=cw || y+h<=0 || y>=ch) continue;
+            RectF rect=new RectF(x,y,x+w,y+h);
+            matrix.setScale(scale,scale);
+            matrix.postTranslate((cw-wallpaper.getWidth()*scale)/2f,(ch-wallpaper.getHeight()*scale)/2f);
+            float zoom=1f+Math.min(0.14f,bend*0.004f);
+            matrix.postScale(zoom,zoom,rect.centerX(),rect.centerY());
+            photo.setLocalMatrix(matrix);
+            lensPaint.setShader(photo);
+
+            int wash=Math.round(255f*Math.min(0.55f,tint+frost*0.12f+blur*0.002f));
+            int light=(Math.min(160,wash+28)<<24)|0xFFFFFF;
+            int shade=(Math.max(0,wash/3)<<24)|0xE6F0FF;
+            overlay.setStyle(Paint.Style.FILL);
+            overlay.setShader(new LinearGradient(x,y,x+w,y+h,light,shade,Shader.TileMode.CLAMP));
+
+            if (p.mask == null) {
+                float radius=p.radius>=50 ? Math.min(w,h)/2f : Math.min(21*density,Math.min(w,h)/2f);
+                canvas.drawRoundRect(rect,radius,radius,lensPaint);
+                canvas.drawRoundRect(rect,radius,radius,overlay);
+                overlay.setStyle(Paint.Style.STROKE);
+                overlay.setStrokeWidth(Math.max(1f,density));
+                overlay.setShader(new LinearGradient(x,y,x+w,y+h,0xAFFFFFFF,0x30000000,Shader.TileMode.CLAMP));
+                RectF border=new RectF(rect);
+                border.inset(density/2f,density/2f);
+                canvas.drawRoundRect(border,Math.max(0,radius-density/2f),Math.max(0,radius-density/2f),overlay);
+            } else {
+                float fit=Math.min(w/p.mask.getWidth(),h/p.mask.getHeight());
+                float mw=p.mask.getWidth()*fit, mh=p.mask.getHeight()*fit;
+                RectF digits=new RectF(rect.centerX()-mw/2f,rect.centerY()-mh/2f,
+                        rect.centerX()+mw/2f,rect.centerY()+mh/2f);
+                int save=canvas.saveLayer(digits,null);
+                canvas.drawRect(digits,lensPaint);
+                canvas.drawRect(digits,overlay);
+                // DST_IN clips both the sampled image and its highlight to the digits.
+                canvas.drawBitmap(p.mask,null,digits,maskPaint);
+                canvas.restoreToCount(save);
+            }
+        }
+    }
+
 }
