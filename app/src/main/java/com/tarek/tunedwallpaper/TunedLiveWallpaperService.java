@@ -5,10 +5,6 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Rect;
-import android.hardware.Sensor;
-import android.hardware.SensorEvent;
-import android.hardware.SensorEventListener;
-import android.hardware.SensorManager;
 import android.media.MediaPlayer;
 import android.net.Uri;
 import android.os.Handler;
@@ -19,12 +15,7 @@ import android.view.SurfaceHolder;
 import java.io.File;
 import java.util.concurrent.CopyOnWriteArrayList;
 
-/**
- * Hybrid Live Wallpaper inspired by open-source parallax engines (LiveSlider / Pallax / Beleco):
- * - Combines launcher onOffsetsChanged() swipe offsets with SensorManager TYPE_ROTATION_VECTOR
- *   so parallax works smoothly even on Xiaomi HyperOS where wallpaper scrolling is often locked.
- * - Also supports muted looping video wallpapers via MediaPlayer.
- */
+/** The photo stays centered. Only glass masks travel between launcher pages. */
 public class TunedLiveWallpaperService extends WallpaperService {
 
     public static final String ACTION_WALLPAPER_OFFSET = "com.tarek.tunedwallpaper.ACTION_WALLPAPER_OFFSET";
@@ -42,27 +33,42 @@ public class TunedLiveWallpaperService extends WallpaperService {
         });
     }
 
+    private final android.content.BroadcastReceiver geometry = new android.content.BroadcastReceiver() {
+        @Override public void onReceive(android.content.Context context, Intent intent) {
+            for (TunedEngine engine : activeEngines) {
+                if (!engine.isPreview() && !engine.dragging && (engine.settle == null || !engine.settle.isRunning()) && engine.mediaPlayer == null) {
+                    if (engine.settle != null) engine.settle.cancel();
+                    engine.travel = 0;
+                    engine.glass.update(intent);
+                    if (engine.drawFrame() && isOrderedBroadcast()) setResultCode(android.app.Activity.RESULT_OK);
+                }
+            }
+        }
+    };
+
+    @Override public void onCreate() {
+        super.onCreate();
+        android.content.IntentFilter filter = new android.content.IntentFilter("com.tarek.tunedwallpaper.GLASS");
+        if (android.os.Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(geometry, filter, "com.tarek.tunedwallpaper.SYNC", mainHandler, RECEIVER_EXPORTED);
+        } else {
+            registerReceiver(geometry, filter, "com.tarek.tunedwallpaper.SYNC", mainHandler);
+        }
+    }
+
+    @Override public void onDestroy() {
+        unregisterReceiver(geometry);
+        super.onDestroy();
+    }
+
     @Override
     public Engine onCreateEngine() {
         return new TunedEngine();
     }
 
-    private class TunedEngine extends Engine implements SensorEventListener {
+    private class TunedEngine extends Engine {
         private Bitmap wallpaper;
         private MediaPlayer mediaPlayer;
-        private SensorManager sensorManager;
-        private Sensor rotationSensor;
-        private final float[] rotationMatrix = new float[9];
-        private final float[] orientation = new float[3];
-
-        private float launcherX = 0.5f;
-        private float launcherY = 0.5f;
-        private float tiltX = 0f;
-        private float tiltY = 0f;
-        private float smoothX = 0.5f;
-        private float smoothY = 0.5f;
-        private float lastSentX = -1f;
-        private long lastSentMs = 0L;
         private long lastFileModified = -1L;
         private boolean visible = true;
 
@@ -70,17 +76,17 @@ public class TunedLiveWallpaperService extends WallpaperService {
         public void onCreate(SurfaceHolder surfaceHolder) {
             super.onCreate(surfaceHolder);
             activeEngines.add(this);
-            sensorManager = (SensorManager) getSystemService(SENSOR_SERVICE);
-            if (sensorManager != null) {
-                rotationSensor = sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR);
-            }
+            setOffsetNotificationsEnabled(true);
+            setTouchEventsEnabled(true);
             reloadMedia();
         }
 
         @Override
         public void onDestroy() {
+            mainHandler.removeCallbacks(publish);
+            if (settle != null) settle.cancel();
+            velocity.recycle();
             activeEngines.remove(this);
-            unregisterSensor();
             releasePlayer();
             if (wallpaper != null && !wallpaper.isRecycled()) {
                 wallpaper.recycle();
@@ -92,11 +98,7 @@ public class TunedLiveWallpaperService extends WallpaperService {
         @Override
         public void onVisibilityChanged(boolean visible) {
             this.visible = visible;
-            if (visible) {
-                registerSensor();
-            } else {
-                unregisterSensor();
-            }
+            if (!visible) dragging = false;
             if (mediaPlayer != null) {
                 try {
                     if (visible) {
@@ -107,45 +109,10 @@ public class TunedLiveWallpaperService extends WallpaperService {
                 } catch (Exception ignored) {
                 }
             } else if (visible) {
+                mainHandler.post(publish);
                 checkFileUpdated();
                 drawFrame();
             }
-        }
-
-        private void registerSensor() {
-            if (sensorManager != null && rotationSensor != null) {
-                sensorManager.registerListener(this, rotationSensor, SensorManager.SENSOR_DELAY_UI);
-            }
-        }
-
-        private void unregisterSensor() {
-            if (sensorManager != null) {
-                sensorManager.unregisterListener(this);
-            }
-        }
-
-        @Override
-        public void onSensorChanged(SensorEvent event) {
-            if (!visible || mediaPlayer != null || event.sensor.getType() != Sensor.TYPE_ROTATION_VECTOR) {
-                return;
-            }
-            SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values);
-            SensorManager.getOrientation(rotationMatrix, orientation);
-
-            // Roll -> horizontal parallax, Pitch -> subtle vertical parallax
-            tiltX = clamp(-orientation[2] * 0.65f, -0.5f, 0.5f);
-            tiltY = clamp((orientation[1] + 0.55f) * 0.35f, -0.35f, 0.35f);
-
-            float targetX = clamp(launcherX + tiltX, 0f, 1f);
-            float targetY = clamp(launcherY + tiltY, 0f, 1f);
-            smoothX += (targetX - smoothX) * 0.18f;
-            smoothY += (targetY - smoothY) * 0.18f;
-            drawFrame();
-            maybeBroadcastOffset(smoothX, smoothY);
-        }
-
-        @Override
-        public void onAccuracyChanged(Sensor sensor, int accuracy) {
         }
 
         @Override
@@ -164,9 +131,80 @@ public class TunedLiveWallpaperService extends WallpaperService {
 
         @Override
         public void onSurfaceDestroyed(SurfaceHolder holder) {
-            unregisterSensor();
             releasePlayer();
             super.onSurfaceDestroyed(holder);
+        }
+
+        private final android.view.VelocityTracker velocity = android.view.VelocityTracker.obtain();
+        private float downX, downY;
+        private boolean dragging;
+        private final GlassSurface glass = new GlassSurface(TunedLiveWallpaperService.this);
+        private android.animation.ValueAnimator settle;
+        private float travel;
+
+        @Override
+        public void onTouchEvent(android.view.MotionEvent event) {
+            if (isPreview() || mediaPlayer != null || !visible) return;
+            if (event.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) velocity.clear();
+            velocity.addMovement(event);
+            switch (event.getActionMasked()) {
+                case android.view.MotionEvent.ACTION_DOWN:
+                    if (settle != null && settle.isRunning()) settle.end();
+                    downX = event.getX();
+                    downY = event.getY();
+                    break;
+                case android.view.MotionEvent.ACTION_MOVE:
+                    float dx = event.getX() - downX;
+                    if (!dragging && (Math.abs(dx) < 24 || Math.abs(dx) < Math.abs(event.getY() - downY))) return;
+                    if (!dragging) {
+                        Intent start = new Intent(ACTION_WALLPAPER_OFFSET);
+                        start.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+                        start.setPackage(WallpaperRotator.WIDGETS_PACKAGE);
+                        start.putExtra("dragging", true);
+                        sendBroadcast(start, "com.tarek.tunedwallpaper.SYNC");
+                        dragging = true;
+                    }
+                    mainHandler.removeCallbacks(publish);
+                    travel = dx / Math.max(1, getSurfaceHolder().getSurfaceFrame().width());
+                    drawFrame();
+                    break;
+                case android.view.MotionEvent.ACTION_CANCEL:
+                case android.view.MotionEvent.ACTION_UP:
+                    if (dragging) {
+                        dragging = false;
+                        mainHandler.removeCallbacks(publish);
+                        velocity.computeCurrentVelocity(1000);
+                        float speed = velocity.getXVelocity() / getResources().getDisplayMetrics().density;
+                        float end = releaseTarget(travel, speed, event.getActionMasked());
+                        settle = android.animation.ValueAnimator.ofFloat(travel, end);
+                        settle.setDuration(300);
+                        settle.setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f));
+                        settle.addUpdateListener(animation -> {
+                            travel = (float) animation.getAnimatedValue();
+                            drawFrame();
+                        });
+                        settle.addListener(new android.animation.AnimatorListenerAdapter() {
+                            @Override public void onAnimationEnd(android.animation.Animator animation) {
+                                settle = null;
+                                glass.finish(end);
+                                travel = 0;
+                            }
+                        });
+                        settle.start();
+                        mainHandler.postDelayed(publish, 310);
+                    }
+                    break;
+            }
+        }
+
+        // HyperOS snaps a slow drag back until the next page occupies half the screen.
+        // A deliberate fling can cross that boundary or reverse the current drag.
+        private float releaseTarget(float distance, float speedDp, int action) {
+            if (action == android.view.MotionEvent.ACTION_CANCEL || !glass.canMove(distance)) return 0;
+            if (Math.abs(speedDp) >= 400 && Math.abs(distance) > .06f) {
+                return distance * speedDp > 0 ? Math.signum(distance) : 0;
+            }
+            return Math.abs(distance) >= .5f ? Math.signum(distance) : 0;
         }
 
         @Override
@@ -178,38 +216,20 @@ public class TunedLiveWallpaperService extends WallpaperService {
                 int xPixelOffset,
                 int yPixelOffset
         ) {
-            // Keep wallpaper perfectly CENTERED when launcher reports non-scrolling (xOffsetStep == 0).
-            if (xOffsetStep > 0f && !Float.isNaN(xOffset)) {
-                launcherX = clamp(xOffset, 0f, 1f);
-            } else {
-                launcherX = 0.5f;
-            }
-            if (yOffsetStep > 0f && !Float.isNaN(yOffset)) {
-                launcherY = clamp(yOffset, 0f, 1f);
-            } else {
-                launcherY = 0.5f;
-            }
-            smoothX = clamp(launcherX + tiltX, 0f, 1f);
-            smoothY = clamp(launcherY + tiltY, 0f, 1f);
-            if (mediaPlayer == null) {
-                checkFileUpdated();
-                drawFrame();
-            }
-            maybeBroadcastOffset(smoothX, smoothY);
+            if (dragging || (settle != null && settle.isRunning())) return;
+            mainHandler.removeCallbacks(publish);
+            mainHandler.postDelayed(publish, 75);
         }
 
-        private void maybeBroadcastOffset(float x, float y) {
-            long now = System.currentTimeMillis();
-            if (Math.abs(x - lastSentX) >= 0.025f && now - lastSentMs >= 180L) {
-                lastSentX = x;
-                lastSentMs = now;
-                Intent intent = new Intent(ACTION_WALLPAPER_OFFSET);
-                intent.setPackage(WallpaperRotator.WIDGETS_PACKAGE);
-                intent.putExtra(EXTRA_X_OFFSET, x);
-                intent.putExtra(EXTRA_Y_OFFSET, y);
-                sendBroadcast(intent);
-            }
-        }
+        private final Runnable publish = () -> {
+            if (isPreview() || mediaPlayer != null || wallpaper == null || !visible) return;
+            Intent intent = new Intent(ACTION_WALLPAPER_OFFSET);
+            intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+            intent.setPackage(WallpaperRotator.WIDGETS_PACKAGE);
+            intent.putExtra(EXTRA_X_OFFSET, 0.5f);
+            intent.putExtra(EXTRA_Y_OFFSET, 0.5f);
+            sendBroadcast(intent);
+        };
 
         private void checkFileUpdated() {
             File file = WallpaperRotator.getCurrentWallpaperFile(TunedLiveWallpaperService.this);
@@ -280,16 +300,16 @@ public class TunedLiveWallpaperService extends WallpaperService {
             }
         }
 
-        private void drawFrame() {
+        private boolean drawFrame() {
             SurfaceHolder holder = getSurfaceHolder();
             if (holder == null) {
-                return;
+                return false;
             }
             Canvas canvas = null;
             try {
-                canvas = holder.lockCanvas();
+                canvas = holder.lockHardwareCanvas();
                 if (canvas == null) {
-                    return;
+                    return false;
                 }
                 int cw = canvas.getWidth();
                 int ch = canvas.getHeight();
@@ -299,20 +319,22 @@ public class TunedLiveWallpaperService extends WallpaperService {
                     int bw = wallpaper.getWidth();
                     int bh = wallpaper.getHeight();
 
-                    // Slight zoom (1.08x) so gyroscope parallax always has clean overflow room without black borders.
-                    float scale = Math.max((float) cw / (float) bw, (float) ch / (float) bh) * 1.08f;
+                    float scale = Math.max((float) cw / (float) bw, (float) ch / (float) bh);
                     int srcW = Math.min(bw, Math.round(cw / scale));
                     int srcH = Math.min(bh, Math.round(ch / scale));
                     int maxLeft = Math.max(0, bw - srcW);
                     int maxTop = Math.max(0, bh - srcH);
-                    int left = Math.round(maxLeft * smoothX);
-                    int top = Math.round(maxTop * smoothY);
+                    int left = Math.round(maxLeft * .5f);
+                    int top = Math.round(maxTop * .5f);
 
                     Rect src = new Rect(left, top, Math.min(bw, left + srcW), Math.min(bh, top + srcH));
                     Rect dst = new Rect(0, 0, cw, ch);
                     canvas.drawBitmap(wallpaper, src, dst, null);
+                    if (!isPreview()) glass.draw(canvas, wallpaper, src, dst, travel);
+                    return true;
                 }
             } catch (Exception ignored) {
+                android.util.Log.e("TunedWallpaper", "Could not draw glass frame", ignored);
             } finally {
                 if (canvas != null) {
                     try {
@@ -321,10 +343,7 @@ public class TunedLiveWallpaperService extends WallpaperService {
                     }
                 }
             }
-        }
-
-        private float clamp(float v, float min, float max) {
-            return Math.max(min, Math.min(max, v));
+            return false;
         }
     }
 }
