@@ -35,14 +35,12 @@ public class TunedLiveWallpaperService extends WallpaperService {
 
     private final android.content.BroadcastReceiver geometry = new android.content.BroadcastReceiver() {
         @Override public void onReceive(android.content.Context context, Intent intent) {
-            for (TunedEngine engine : activeEngines) {
-                if (!engine.isPreview() && !engine.dragging && (engine.settle == null || !engine.settle.isRunning()) && engine.mediaPlayer == null) {
-                    if (engine.settle != null) engine.settle.cancel();
-                    engine.travel = 0;
-                    engine.glass.update(intent);
-                    if (engine.drawFrame() && isOrderedBroadcast()) setResultCode(android.app.Activity.RESULT_OK);
-                }
-            }
+            // tuned-widgets treats a missing RESULT_OK as "live glass disabled" and swaps
+            // every widget to its static fallback, so a scene that arrives mid-swipe is
+            // accepted and applied once the swipe settles instead of being dropped.
+            boolean accepted = false;
+            for (TunedEngine engine : activeEngines) accepted |= engine.acceptGlass(intent);
+            if (accepted && isOrderedBroadcast()) setResultCode(android.app.Activity.RESULT_OK);
         }
     };
 
@@ -84,6 +82,8 @@ public class TunedLiveWallpaperService extends WallpaperService {
         @Override
         public void onDestroy() {
             mainHandler.removeCallbacks(publish);
+            mainHandler.removeCallbacks(offsetTimeout);
+            android.view.Choreographer.getInstance().removeFrameCallback(frame);
             if (settle != null) settle.cancel();
             velocity.recycle();
             activeEngines.remove(this);
@@ -98,7 +98,11 @@ public class TunedLiveWallpaperService extends WallpaperService {
         @Override
         public void onVisibilityChanged(boolean visible) {
             this.visible = visible;
-            if (!visible) dragging = false;
+            trace = android.util.Log.isLoggable(TRACE, android.util.Log.DEBUG);
+            if (!visible) {
+                dragging = false;
+                if (offsetDriven) settleOn(Math.round(travel));
+            }
             if (mediaPlayer != null) {
                 try {
                     if (visible) {
@@ -140,7 +144,45 @@ public class TunedLiveWallpaperService extends WallpaperService {
         private boolean dragging;
         private final GlassSurface glass = new GlassSurface(TunedLiveWallpaperService.this);
         private android.animation.ValueAnimator settle;
-        private float travel;
+        private float travel, base;
+        private final float slop = android.view.ViewConfiguration.get(TunedLiveWallpaperService.this).getScaledTouchSlop();
+        private boolean offsetsTrusted, offsetDriven;
+        private Intent pendingGlass;
+        // Swipe telemetry: adb shell setprop log.tag.TunedGlassSync DEBUG, then toggle the wallpaper visibility.
+        private static final String TRACE = "TunedGlassSync";
+        private boolean trace;
+        private float lastXOffset = .5f, lastXStep;
+        private int lastXPixel;
+        private boolean framePending;
+        // Touch events reach the wallpaper unbatched (up to the panel's sampling rate);
+        // render at most once per vsync so lockHardwareCanvas never backs up the queue.
+        private final android.view.Choreographer.FrameCallback frame = frameTimeNanos -> {
+            framePending = false;
+            drawFrame();
+        };
+
+        private void requestFrame() {
+            if (framePending) return;
+            framePending = true;
+            android.view.Choreographer.getInstance().postFrameCallback(frame);
+        }
+
+        private boolean moving() {
+            return dragging || offsetDriven || (settle != null && settle.isRunning());
+        }
+
+        boolean acceptGlass(Intent intent) {
+            if (isPreview() || mediaPlayer != null || wallpaper == null) return false;
+            if (moving()) {
+                pendingGlass = intent;
+                return true;
+            }
+            pendingGlass = null;
+            travel = 0;
+            glass.update(intent);
+            verifyOffsets();
+            return drawFrame();
+        }
 
         @Override
         public void onTouchEvent(android.view.MotionEvent event) {
@@ -149,52 +191,102 @@ public class TunedLiveWallpaperService extends WallpaperService {
             velocity.addMovement(event);
             switch (event.getActionMasked()) {
                 case android.view.MotionEvent.ACTION_DOWN:
-                    if (settle != null && settle.isRunning()) settle.end();
                     downX = event.getX();
                     downY = event.getY();
+                    base = 0;
+                    if (settle != null && settle.isRunning()) {
+                        // The launcher catches a settling page where it is, so the glass
+                        // continues from its current position instead of jumping to the target.
+                        base = travel;
+                        settle.removeAllListeners();
+                        settle.cancel();
+                        settle = null;
+                        startDrag();
+                    }
                     break;
                 case android.view.MotionEvent.ACTION_MOVE:
-                    float dx = event.getX() - downX;
-                    if (!dragging && (Math.abs(dx) < 24 || Math.abs(dx) < Math.abs(event.getY() - downY))) return;
                     if (!dragging) {
-                        Intent start = new Intent(ACTION_WALLPAPER_OFFSET);
-                        start.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
-                        start.setPackage(WallpaperRotator.WIDGETS_PACKAGE);
-                        start.putExtra("dragging", true);
-                        sendBroadcast(start, "com.tarek.tunedwallpaper.SYNC");
-                        dragging = true;
+                        float dx = event.getX() - downX;
+                        if (Math.abs(dx) < slop || Math.abs(dx) < Math.abs(event.getY() - downY)) return;
+                        // The launcher starts scrolling from the point where it detected the
+                        // drag, not from touch-down, so the slop distance is never applied.
+                        downX = event.getX();
+                        startDrag();
                     }
-                    mainHandler.removeCallbacks(publish);
-                    travel = dx / Math.max(1, getSurfaceHolder().getSurfaceFrame().width());
-                    drawFrame();
+                    if (offsetDriven) return;
+                    travel = clampTravel(base + (event.getX() - downX) / Math.max(1, getSurfaceHolder().getSurfaceFrame().width()));
+                    requestFrame();
                     break;
                 case android.view.MotionEvent.ACTION_CANCEL:
                 case android.view.MotionEvent.ACTION_UP:
-                    if (dragging) {
-                        dragging = false;
-                        mainHandler.removeCallbacks(publish);
-                        velocity.computeCurrentVelocity(1000);
-                        float speed = velocity.getXVelocity() / getResources().getDisplayMetrics().density;
-                        float end = releaseTarget(travel, speed, event.getActionMasked());
-                        settle = android.animation.ValueAnimator.ofFloat(travel, end);
-                        settle.setDuration(300);
-                        settle.setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f));
-                        settle.addUpdateListener(animation -> {
-                            travel = (float) animation.getAnimatedValue();
-                            drawFrame();
-                        });
-                        settle.addListener(new android.animation.AnimatorListenerAdapter() {
-                            @Override public void onAnimationEnd(android.animation.Animator animation) {
-                                settle = null;
-                                glass.finish(end);
-                                travel = 0;
-                            }
-                        });
-                        settle.start();
-                        mainHandler.postDelayed(publish, 310);
+                    if (!dragging) break;
+                    dragging = false;
+                    mainHandler.removeCallbacks(publish);
+                    if (offsetDriven) {
+                        // The launcher's own settle animation keeps arriving through onOffsetsChanged.
+                        mainHandler.postDelayed(publish, 600);
+                        mainHandler.removeCallbacks(offsetTimeout);
+                        mainHandler.postDelayed(offsetTimeout, 1500);
+                        break;
                     }
+                    velocity.computeCurrentVelocity(1000);
+                    float speed = velocity.getXVelocity() / getResources().getDisplayMetrics().density;
+                    float end = releaseTarget(travel, speed, event.getActionMasked());
+                    settle = android.animation.ValueAnimator.ofFloat(travel, end);
+                    settle.setDuration(300);
+                    settle.setInterpolator(new android.view.animation.DecelerateInterpolator(1.6f));
+                    settle.addUpdateListener(animation -> {
+                        travel = (float) animation.getAnimatedValue();
+                        drawFrame();
+                    });
+                    settle.addListener(new android.animation.AnimatorListenerAdapter() {
+                        @Override public void onAnimationEnd(android.animation.Animator animation) {
+                            settle = null;
+                            settleOn(end);
+                        }
+                    });
+                    settle.start();
+                    mainHandler.postDelayed(publish, 310);
                     break;
             }
+        }
+
+        // Never stay offset-driven if a launcher stops reporting before reaching a page.
+        private final Runnable offsetTimeout = () -> {
+            if (offsetDriven && !dragging) settleOn(Math.round(travel));
+        };
+
+        private void startDrag() {
+            dragging = true;
+            mainHandler.removeCallbacks(publish);
+            Intent start = new Intent(ACTION_WALLPAPER_OFFSET);
+            start.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+            start.setPackage(WallpaperRotator.WIDGETS_PACKAGE);
+            start.putExtra("dragging", true);
+            sendBroadcast(start, "com.tarek.tunedwallpaper.SYNC");
+        }
+
+        private float clampTravel(float t) {
+            return Math.max(-1f, Math.min(1f, t));
+        }
+
+        /** Commits a finished swipe: the page moves by {@code end} and travel returns to rest. */
+        private void settleOn(float end) {
+            glass.finish(end);
+            travel = 0;
+            offsetDriven = false;
+            if (pendingGlass != null) {
+                glass.update(pendingGlass);
+                pendingGlass = null;
+            }
+            verifyOffsets();
+            drawFrame();
+        }
+
+        /** Offsets drive the glass only while the launcher's resting offset matches the glass page. */
+        private void verifyOffsets() {
+            float position = glass.offsetTravel(lastXOffset, lastXStep);
+            offsetsTrusted = !Float.isNaN(position) && Math.abs(position) < .01f;
         }
 
         // HyperOS snaps a slow drag back until the next page occupies half the screen.
@@ -216,7 +308,38 @@ public class TunedLiveWallpaperService extends WallpaperService {
                 int xPixelOffset,
                 int yPixelOffset
         ) {
-            if (dragging || (settle != null && settle.isRunning())) return;
+            lastXOffset = xOffset;
+            lastXStep = xOffsetStep;
+            lastXPixel = xPixelOffset;
+            if (trace) android.util.Log.d(TRACE, "offset t=" + android.os.SystemClock.uptimeMillis()
+                    + " x=" + xOffset + " step=" + xOffsetStep + " px=" + xPixelOffset + " drag=" + dragging);
+            // When the launcher scrolls its wallpaper, xOffset is the exact position it rendered,
+            // including its own drag ratio, spring and fling curve. Follow it 1:1 instead of
+            // predicting the motion from touch. Launchers that keep the wallpaper centred never
+            // move xOffset away from the resting page, so they stay on the touch path.
+            float position = glass.offsetTravel(xOffset, xOffsetStep);
+            boolean moving = dragging || (settle != null && settle.isRunning());
+            if (!Float.isNaN(position)) {
+                if (offsetsTrusted && (offsetDriven || Math.abs(position) > .002f)) {
+                    if (settle != null) {
+                        settle.removeAllListeners();
+                        settle.cancel();
+                        settle = null;
+                    }
+                    offsetDriven = true;
+                    travel = clampTravel(position);
+                    drawFrame();
+                    float rounded = Math.round(travel);
+                    if (!dragging && Math.abs(travel - rounded) < .001f) {
+                        settleOn(rounded);
+                        mainHandler.removeCallbacks(publish);
+                        mainHandler.postDelayed(publish, 75);
+                    }
+                    return;
+                }
+                if (!moving) offsetsTrusted = Math.abs(position) < .01f;
+            }
+            if (moving) return;
             mainHandler.removeCallbacks(publish);
             mainHandler.postDelayed(publish, 75);
         }
@@ -300,6 +423,8 @@ public class TunedLiveWallpaperService extends WallpaperService {
             }
         }
 
+        private final Rect src = new Rect(), dst = new Rect();
+
         private boolean drawFrame() {
             SurfaceHolder holder = getSurfaceHolder();
             if (holder == null) {
@@ -327,10 +452,14 @@ public class TunedLiveWallpaperService extends WallpaperService {
                     int left = Math.round(maxLeft * .5f);
                     int top = Math.round(maxTop * .5f);
 
-                    Rect src = new Rect(left, top, Math.min(bw, left + srcW), Math.min(bh, top + srcH));
-                    Rect dst = new Rect(0, 0, cw, ch);
+                    src.set(left, top, Math.min(bw, left + srcW), Math.min(bh, top + srcH));
+                    dst.set(0, 0, cw, ch);
                     canvas.drawBitmap(wallpaper, src, dst, null);
                     if (!isPreview()) glass.draw(canvas, wallpaper, src, dst, travel);
+                    if (trace) android.util.Log.d(TRACE, "frame t=" + android.os.SystemClock.uptimeMillis()
+                            + " x=" + lastXOffset + " step=" + lastXStep + " px=" + lastXPixel
+                            + " travel=" + travel + " panelX=" + glass.firstPanelX(travel, cw)
+                            + " drag=" + dragging + " settle=" + (settle != null));
                     return true;
                 }
             } catch (Exception ignored) {

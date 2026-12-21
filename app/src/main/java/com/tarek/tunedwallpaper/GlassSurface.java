@@ -19,6 +19,7 @@ final class GlassSurface {
     private int screenWidth, screenHeight;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private final Paint rim = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final RectF rect = new RectF();
     private float lens, refraction, dispersion;
     private Shader shader;
     private float lightX, lightY, strength, glow, width;
@@ -30,7 +31,8 @@ final class GlassSurface {
         if (reported != page && android.os.SystemClock.uptimeMillis() - settledAt < 750) return;
         page = reported;
         count = data.getIntExtra("count", 0);
-        panels = data.getIntArrayExtra("panels");
+        int[] received = data.getIntArrayExtra("panels");
+        panels = received == null ? new int[0] : received;
         for (int i = 5; i < panels.length; i += 6) {
             int key = panels[i];
             if (key >= 0) continue;
@@ -161,13 +163,31 @@ final class GlassSurface {
         source = photo;
     }
 
+    /**
+     * Travel (in pages, positive when the previous page slides in) implied by a launcher
+     * wallpaper offset, or NaN when the launcher's page grid does not match the widget pages.
+     */
+    float offsetTravel(float xOffset, float xOffsetStep) {
+        if (page < 1 || count < 2 || !(xOffsetStep > 0f) || xOffsetStep > 1f) return Float.NaN;
+        if (Math.round(1f / xOffsetStep) + 1 != count) return Float.NaN;
+        return page - (xOffset / xOffsetStep + 1f);
+    }
+
+    /** Screen x of the first panel's left edge, for swipe telemetry. */
+    float firstPanelX(float travel, int screenWidth) {
+        if (panels == null || panels.length < 6) return Float.NaN;
+        if (!canMove(travel)) travel = 0;
+        return (panels[0] - page + travel) * screenWidth + panels[1];
+    }
+
     void draw(Canvas canvas, Bitmap photo, Rect src, Rect screen, float travel) {
         if (panels == null || panels.length == 0) return;
         prepare(photo, src, screen);
         if (!canMove(travel)) travel = 0;
         for (int i = 0; i + 5 < panels.length; i += 6) {
             float x = (panels[i] - page + travel) * screen.width();
-            RectF rect = new RectF(panels[i+1] + x, panels[i+2], panels[i+3] + x, panels[i+4]);
+            RectF rect = this.rect;
+            rect.set(panels[i+1] + x, panels[i+2], panels[i+3] + x, panels[i+4]);
             if (rect.right <= 0 || rect.left >= screen.width()) continue;
             float size = Math.min(rect.width(), rect.height());
             float radius = size * panels[i+5] / 100f;
