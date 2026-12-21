@@ -22,6 +22,7 @@ final class GlassSurface {
     private float lens, refraction, dispersion;
     private Shader shader;
     private float lightX, lightY, strength, glow, width;
+    private float vClockOpacity = 1f, hClockOpacity = 1f;
 
     void update(Intent data) {
         int reported = data.getIntExtra("page", 0);
@@ -63,6 +64,8 @@ final class GlassSurface {
         strength = data.getIntExtra("rim", 85) / 100f;
         glow = data.getIntExtra("glow", 24) / 100f;
         width = data.getIntExtra("width", 30) / 100f;
+        vClockOpacity = Math.max(0.1f, Math.min(1f, data.getIntExtra("vClockOpacity", 100) / 100f));
+        hClockOpacity = Math.max(0.1f, Math.min(1f, data.getIntExtra("hClockOpacity", 100) / 100f));
         colors.postConcat(new ColorMatrix(new float[]{
                 k,0,0,0,white, 0,k,0,0,white, 0,0,k,0,white, 0,0,0,1,0}));
         paint.setColorFilter(new ColorMatrixColorFilter(colors));
@@ -115,6 +118,7 @@ final class GlassSurface {
                 uniform float4 params;
                 uniform float4 light;
                 uniform float spread;
+                uniform float opacity;
                 half4 main(float2 p) {
                     float2 v = p - box.xy;
                     float2 q = abs(v) - box.zw + params.x;
@@ -146,7 +150,7 @@ final class GlassSurface {
                     if (params.x < 0.0) {
                         color.rgb = min(half3(1.0), color.rgb * .82 + half3(.36,.39,.44));
                     }
-                    return color * coverage;
+                    return color * (coverage * opacity);
                 }
                 """);
             optics.setInputShader("photo", image);
@@ -175,6 +179,7 @@ final class GlassSurface {
                 }
                 optics.setFloatUniform("light", lightX, lightY, strength, glow);
                 optics.setFloatUniform("spread", 2 + width*size*.13f);
+                optics.setFloatUniform("opacity", panels[i+5] == -15 ? vClockOpacity : panels[i+5] == -14 ? hClockOpacity : 1f);
                 optics.setFloatUniform("box", rect.centerX(), rect.centerY(), rect.width()/2, rect.height()/2);
                 optics.setFloatUniform("params", radius, size*lens, size*refraction*.22f, size*dispersion*.035f);
             }
