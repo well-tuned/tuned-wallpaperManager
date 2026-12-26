@@ -235,7 +235,15 @@ public final class WallpaperRotator {
 
         long intervalMs = minutes * 60L * 1000L;
         long triggerAt = System.currentTimeMillis() + intervalMs;
-        am.setInexactRepeating(AlarmManager.RTC_WAKEUP, triggerAt, intervalMs, pi);
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
+            if (am.canScheduleExactAlarms()) {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+            } else {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+            }
+        } else {
+            am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);
+        }
     }
 
     private static PendingIntent createAlarmPendingIntent(Context context) {
@@ -251,13 +259,32 @@ public final class WallpaperRotator {
 
     private static Bitmap decodeScaledBitmap(Context context, Uri uri) {
         try {
-            DisplayMetrics dm = new DisplayMetrics();
-            WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
-            if (wm != null) {
-                wm.getDefaultDisplay().getRealMetrics(dm);
+            DisplayMetrics dm = context.getResources().getDisplayMetrics();
+            int width = dm != null ? dm.widthPixels : 0;
+            int height = dm != null ? dm.heightPixels : 0;
+            try {
+                WindowManager wm = (WindowManager) context.getSystemService(Context.WINDOW_SERVICE);
+                if (wm != null) {
+                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+                        android.graphics.Rect boundsRect = wm.getMaximumWindowMetrics().getBounds();
+                        if (boundsRect.width() > 0 && boundsRect.height() > 0) {
+                            width = boundsRect.width();
+                            height = boundsRect.height();
+                        }
+                    } else {
+                        DisplayMetrics realDm = new DisplayMetrics();
+                        wm.getDefaultDisplay().getRealMetrics(realDm);
+                        if (realDm.widthPixels > 0 && realDm.heightPixels > 0) {
+                            width = realDm.widthPixels;
+                            height = realDm.heightPixels;
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+                // Non-visual contexts (e.g. BroadcastReceiver) cannot query WindowManager display.
             }
-            int reqW = Math.max(720, dm.widthPixels > 0 ? dm.widthPixels : 1080);
-            int reqH = Math.max(1280, dm.heightPixels > 0 ? dm.heightPixels : 2400);
+            int reqW = Math.max(720, width > 0 ? width : 1080);
+            int reqH = Math.max(1280, height > 0 ? height : 2400);
 
             BitmapFactory.Options bounds = new BitmapFactory.Options();
             bounds.inJustDecodeBounds = true;
