@@ -20,8 +20,13 @@ import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Random;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class WallpaperRotator {
+
+    private static final Random RANDOM = new Random();
+    private static final AtomicBoolean ROTATING = new AtomicBoolean(false);
 
     public static final String ACTION_ROTATE_TICK = "com.tarek.tunedwallpaper.ACTION_ROTATE_TICK";
     public static final String ACTION_WALLPAPER_CHANGED = "com.tarek.tunedwallpaper.ACTION_WALLPAPER_CHANGED";
@@ -181,7 +186,16 @@ public final class WallpaperRotator {
             return false;
         }
 
-        int nextIndex = (WallpaperPrefs.getCurrentIndex(context) + 1) % images.size();
+        int currentIndex = WallpaperPrefs.getCurrentIndex(context);
+        int nextIndex;
+        if (images.size() == 1) {
+            nextIndex = 0;
+        } else if (currentIndex >= 0 && currentIndex < images.size()) {
+            int offset = 1 + RANDOM.nextInt(images.size() - 1);
+            nextIndex = (currentIndex + offset) % images.size();
+        } else {
+            nextIndex = RANDOM.nextInt(images.size());
+        }
         ImageEntry entry = images.get(nextIndex);
 
         try {
@@ -219,22 +233,61 @@ public final class WallpaperRotator {
         context.sendBroadcast(intent);
     }
 
+    public static boolean canAutoRotate(Context context) {
+        return WallpaperPrefs.isAutoRotateEnabled(context)
+                && WallpaperPrefs.getIntervalMinutes(context) > 0
+                && WallpaperPrefs.getFolderUri(context) != null;
+    }
+
+    public static void checkAndRotateIfDue(Context context, Runnable onDone) {
+        Context appContext = context.getApplicationContext();
+        if (!canAutoRotate(appContext)) {
+            return;
+        }
+        long nextAt = WallpaperPrefs.getNextChangeAt(appContext);
+        long now = System.currentTimeMillis();
+        if (nextAt <= 0L) {
+            scheduleRotation(appContext);
+            return;
+        }
+        if (now < nextAt) {
+            return;
+        }
+        if (!ROTATING.compareAndSet(false, true)) {
+            return;
+        }
+        new Thread(() -> {
+            try {
+                applyNextWallpaper(appContext);
+            } finally {
+                scheduleRotation(appContext);
+                ROTATING.set(false);
+                if (onDone != null) {
+                    onDone.run();
+                }
+            }
+        }).start();
+    }
+
     public static void scheduleRotation(Context context) {
-        AlarmManager am = (AlarmManager) context.getSystemService(Context.ALARM_SERVICE);
+        Context appContext = context.getApplicationContext();
+        AlarmManager am = (AlarmManager) appContext.getSystemService(Context.ALARM_SERVICE);
         if (am == null) {
             return;
         }
 
-        PendingIntent pi = createAlarmPendingIntent(context);
+        PendingIntent pi = createAlarmPendingIntent(appContext);
         am.cancel(pi);
 
-        int minutes = WallpaperPrefs.getIntervalMinutes(context);
-        if (!WallpaperPrefs.isAutoRotateEnabled(context) || minutes <= 0 || WallpaperPrefs.getFolderUri(context) == null) {
+        int minutes = WallpaperPrefs.getIntervalMinutes(appContext);
+        if (!canAutoRotate(appContext)) {
+            WallpaperPrefs.setNextChangeAt(appContext, 0L);
             return;
         }
 
         long intervalMs = minutes * 60L * 1000L;
         long triggerAt = System.currentTimeMillis() + intervalMs;
+        WallpaperPrefs.setNextChangeAt(appContext, triggerAt);
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
             if (am.canScheduleExactAlarms()) {
                 am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAt, pi);

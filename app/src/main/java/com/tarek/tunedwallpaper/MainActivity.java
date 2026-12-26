@@ -9,6 +9,8 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.widget.Button;
 import android.widget.ImageView;
 import android.widget.TextView;
@@ -16,6 +18,7 @@ import android.widget.Toast;
 
 import java.io.File;
 import java.util.List;
+import java.util.Locale;
 
 public class MainActivity extends Activity {
 
@@ -25,9 +28,18 @@ public class MainActivity extends Activity {
 
     private TextView statusText;
     private TextView folderInfoText;
+    private TextView countdownText;
     private ImageView previewImage;
     private Button intervalBtn;
     private Button autoToggleBtn;
+    private final Handler countdownHandler = new Handler(Looper.getMainLooper());
+    private final Runnable countdownTick = new Runnable() {
+        @Override
+        public void run() {
+            updateCountdownText();
+            countdownHandler.postDelayed(this, 1000L);
+        }
+    };
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -36,6 +48,7 @@ public class MainActivity extends Activity {
 
         statusText = findViewById(R.id.status_text);
         folderInfoText = findViewById(R.id.folder_info_text);
+        countdownText = findViewById(R.id.countdown_text);
         previewImage = findViewById(R.id.wallpaper_preview);
         Button pickFolderBtn = findViewById(R.id.btn_pick_folder);
         intervalBtn = findViewById(R.id.btn_interval);
@@ -106,7 +119,16 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        WallpaperRotator.checkAndRotateIfDue(this, () -> runOnUiThread(this::updateUI));
         updateUI();
+        countdownHandler.removeCallbacks(countdownTick);
+        countdownHandler.post(countdownTick);
+    }
+
+    @Override
+    protected void onPause() {
+        countdownHandler.removeCallbacks(countdownTick);
+        super.onPause();
     }
 
     @Override
@@ -173,6 +195,9 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             List<WallpaperRotator.ImageEntry> images = WallpaperRotator.listFolderImages(this);
             boolean ok = !images.isEmpty() && WallpaperRotator.applyNextWallpaper(this);
+            if (ok) {
+                WallpaperRotator.scheduleRotation(this);
+            }
             runOnUiThread(() -> {
                 if (ok) {
                     Toast.makeText(this, "Wallpaper updated & synced to Tuned Widgets", Toast.LENGTH_SHORT).show();
@@ -210,12 +235,54 @@ public class MainActivity extends Activity {
             folderInfoText.setText("Current: " + current + (total > 0 ? " (" + total + " images)" : ""));
         }
 
+        updateCountdownText();
+
         File file = WallpaperRotator.getCurrentWallpaperFile(this);
         if (file.exists()) {
             Bitmap bmp = BitmapFactory.decodeFile(file.getAbsolutePath());
             if (bmp != null) {
                 previewImage.setImageBitmap(bmp);
             }
+        }
+    }
+
+    private void updateCountdownText() {
+        if (countdownText == null) {
+            return;
+        }
+        String folderUri = WallpaperPrefs.getFolderUri(this);
+        if (folderUri == null) {
+            countdownText.setText("Next change: No folder selected");
+            return;
+        }
+        if (!WallpaperPrefs.isAutoRotateEnabled(this)) {
+            countdownText.setText("Next change: OFF");
+            return;
+        }
+        int interval = WallpaperPrefs.getIntervalMinutes(this);
+        if (interval <= 0) {
+            countdownText.setText("Next change: Manual only");
+            return;
+        }
+        long nextAt = WallpaperPrefs.getNextChangeAt(this);
+        if (nextAt <= 0L) {
+            WallpaperRotator.scheduleRotation(this);
+            nextAt = WallpaperPrefs.getNextChangeAt(this);
+        }
+        long remainingMs = nextAt - System.currentTimeMillis();
+        if (remainingMs <= 0L) {
+            countdownText.setText("Next change: Rotating now...");
+            WallpaperRotator.checkAndRotateIfDue(this, () -> runOnUiThread(this::updateUI));
+            return;
+        }
+        long totalSec = (remainingMs + 999L) / 1000L;
+        long hours = totalSec / 3600L;
+        long mins = (totalSec % 3600L) / 60L;
+        long secs = totalSec % 60L;
+        if (hours > 0) {
+            countdownText.setText(String.format(Locale.US, "Next change in: %02d:%02d:%02d (Random)", hours, mins, secs));
+        } else {
+            countdownText.setText(String.format(Locale.US, "Next change in: %02d:%02d (Random)", mins, secs));
         }
     }
 }

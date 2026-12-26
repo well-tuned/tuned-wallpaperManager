@@ -49,6 +49,17 @@
             android:textColor="#9A9AA8"
             android:textSize="12sp" />
 
+        <TextView
+            android:id="@+id/countdown_text"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:gravity="center"
+            android:text="Next change: --"
+            android:textColor="#38BDF8"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+
         <Button
             android:id="@+id/btn_pick_folder"
             android:layout_width="match_parent"

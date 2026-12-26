@@ -70,17 +70,33 @@ public class TunedLiveWallpaperService extends WallpaperService {
         private long lastFileModified = -1L;
         private boolean visible = true;
 
+        private final Runnable rotationCheck = new Runnable() {
+            @Override
+            public void run() {
+                if (!visible) return;
+                WallpaperRotator.checkAndRotateIfDue(TunedLiveWallpaperService.this, null);
+                long nextAt = WallpaperPrefs.getNextChangeAt(TunedLiveWallpaperService.this);
+                if (nextAt > 0L && WallpaperRotator.canAutoRotate(TunedLiveWallpaperService.this)) {
+                    long delay = Math.max(1000L, Math.min(nextAt - System.currentTimeMillis(), 60_000L));
+                    mainHandler.removeCallbacks(this);
+                    mainHandler.postDelayed(this, delay);
+                }
+            }
+        };
+
         @Override
         public void onCreate(SurfaceHolder surfaceHolder) {
             super.onCreate(surfaceHolder);
             activeEngines.add(this);
             setOffsetNotificationsEnabled(true);
             setTouchEventsEnabled(true);
+            WallpaperRotator.checkAndRotateIfDue(TunedLiveWallpaperService.this, null);
             reloadMedia();
         }
 
         @Override
         public void onDestroy() {
+            mainHandler.removeCallbacks(rotationCheck);
             mainHandler.removeCallbacks(publish);
             mainHandler.removeCallbacks(offsetTimeout);
             android.view.Choreographer.getInstance().removeFrameCallback(frame);
@@ -100,8 +116,12 @@ public class TunedLiveWallpaperService extends WallpaperService {
             this.visible = visible;
             trace = android.util.Log.isLoggable(TRACE, android.util.Log.DEBUG);
             if (!visible) {
+                mainHandler.removeCallbacks(rotationCheck);
                 dragging = false;
                 if (offsetDriven) settleOn(Math.round(travel));
+            } else {
+                mainHandler.removeCallbacks(rotationCheck);
+                mainHandler.post(rotationCheck);
             }
             if (mediaPlayer != null) {
                 try {

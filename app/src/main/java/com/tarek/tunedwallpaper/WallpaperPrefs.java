@@ -14,6 +14,7 @@ public final class WallpaperPrefs {
     public static final String KEY_TOTAL_COUNT = "total_count";
     public static final String KEY_MEDIA_MODE = "media_mode"; // 0=folder, 1=single_image, 2=video
     public static final String KEY_VIDEO_URI = "video_uri";
+    public static final String KEY_NEXT_CHANGE_AT = "next_change_at";
 
     public static final int MODE_FOLDER = 0;
     public static final int MODE_SINGLE_IMAGE = 1;
@@ -111,5 +112,13 @@ public final class WallpaperPrefs {
 
     public static void setVideoUri(Context context, String uri) {
         prefs(context).edit().putString(KEY_VIDEO_URI, uri).apply();
+    }
+
+    public static long getNextChangeAt(Context context) {
+        return prefs(context).getLong(KEY_NEXT_CHANGE_AT, 0L);
+    }
+
+    public static void setNextChangeAt(Context context, long timestampMs) {
+        prefs(context).edit().putLong(KEY_NEXT_CHANGE_AT, timestampMs).apply();
     }
 }
