@@ -28,7 +28,7 @@ final class GlassSurface {
     void update(Intent data) {
         int reported = data.getIntExtra("page", 0);
         // HyperOS may briefly report the departing page after the animation ends.
-        if (reported != page && android.os.SystemClock.uptimeMillis() - settledAt < 750) return;
+        if (reported != page && android.os.SystemClock.uptimeMillis() - settledAt < 400) return;
         page = reported;
         count = data.getIntExtra("count", 0);
         int[] received = data.getIntArrayExtra("panels");

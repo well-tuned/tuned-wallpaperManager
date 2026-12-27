@@ -116,6 +116,15 @@ public class TunedLiveWallpaperService extends WallpaperService {
             if (!visible) {
                 mainHandler.removeCallbacks(rotationCheck);
                 dragging = false;
+                sawDown = false;
+                if (settle != null) {
+                    settle.removeAllListeners();
+                    settle.cancel();
+                    settle = null;
+                }
+                if (travel != 0f || pendingGlass != null) {
+                    settleOn(Math.round(travel));
+                }
             } else {
                 mainHandler.removeCallbacks(rotationCheck);
                 mainHandler.post(rotationCheck);
@@ -158,7 +167,7 @@ public class TunedLiveWallpaperService extends WallpaperService {
 
         private final android.view.VelocityTracker velocity = android.view.VelocityTracker.obtain();
         private float downX, downY;
-        private boolean dragging;
+        private boolean dragging, sawDown;
         private final GlassSurface glass = new GlassSurface(TunedLiveWallpaperService.this);
         private android.animation.ValueAnimator settle;
         private float travel, base;
@@ -209,6 +218,7 @@ public class TunedLiveWallpaperService extends WallpaperService {
             velocity.addMovement(event);
             switch (event.getActionMasked()) {
                 case android.view.MotionEvent.ACTION_DOWN:
+                    sawDown = true;
                     downX = event.getX();
                     downY = event.getY();
                     base = 0;
@@ -221,10 +231,16 @@ public class TunedLiveWallpaperService extends WallpaperService {
                     }
                     break;
                 case android.view.MotionEvent.ACTION_MOVE:
+                    if (!sawDown) {
+                        sawDown = true;
+                        downX = event.getX();
+                        downY = event.getY();
+                        base = travel;
+                        return;
+                    }
                     if (!dragging) {
                         float dx = event.getX() - downX;
                         if (Math.abs(dx) < slop || Math.abs(dx) < Math.abs(event.getY() - downY)) return;
-                        downX = event.getX();
                         startDrag();
                     }
                     travel = clampTravel(base + (event.getX() - downX) / Math.max(1, getSurfaceHolder().getSurfaceFrame().width()));
@@ -232,6 +248,7 @@ public class TunedLiveWallpaperService extends WallpaperService {
                     break;
                 case android.view.MotionEvent.ACTION_CANCEL:
                 case android.view.MotionEvent.ACTION_UP:
+                    sawDown = false;
                     if (!dragging) break;
                     dragging = false;
                     mainHandler.removeCallbacks(publish);
