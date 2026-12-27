@@ -74,12 +74,18 @@ final class GlassSurface {
     }
 
     void finish(float dx) {
+        // Swiping right from page 1 opens Google Discover (-1 feed); keep home page at 1.
+        if (dx > 0 && page == 1) {
+            settledAt = android.os.SystemClock.uptimeMillis();
+            return;
+        }
         if (canMove(dx)) page -= Math.round(dx);
         settledAt = android.os.SystemClock.uptimeMillis();
     }
 
     boolean canMove(float dx) {
-        return dx > 0 ? page > 1 : page < count;
+        // Allow rightward drag from page 1 so glass slides off with the widgets into Google Discover.
+        return dx > 0 ? page >= 1 : page < count;
     }
 
     private void prepare(Bitmap photo, Rect src, Rect screen) {
