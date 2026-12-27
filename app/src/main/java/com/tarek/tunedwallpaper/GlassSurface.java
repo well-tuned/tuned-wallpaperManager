@@ -133,25 +133,25 @@ final class GlassSurface {
                         float2 uv = 0.5 + v / (2.0 * box.zw);
                         coverage = shape.eval(uv).a;
                         if (coverage < 0.001) return half4(0.0);
-                        float2 stepSize = max(2.0,params.y*.07) / (2.0*box.zw);
-                        float2 x = float2(stepSize.x,0.0);
-                        float2 y = float2(0.0,stepSize.y);
+                        float2 stepSize = max(1.0, min(2.5, params.y * .025)) / (2.0 * box.zw);
+                        float2 x = float2(stepSize.x, 0.0);
+                        float2 y = float2(0.0, stepSize.y);
                         float2 grad = float2(shape.eval(uv-x).a - shape.eval(uv+x).a,
                                             shape.eval(uv-y).a - shape.eval(uv+y).a);
-                        n = grad / max(1.0,length(grad));
-                        t = min(1.0,length(grad));
-                        d = (1.0-t)*6.0;
+                        float glen = length(grad);
+                        n = glen > 0.001 ? grad / glen : float2(0.0);
+                        t = smoothstep(0.05, 0.85, glen);
+                        d = (1.0 - t) * 10.0;
                     }
                     float2 samplePoint = p - n * t * params.z;
                     float2 fringe = n * t * params.w;
-                    float highlight = max(0.0,-dot(n,light.xy));
-                    float shine = light.z * (0.2 + highlight*highlight) * (1.0-smoothstep(0.0,4.0,d))
-                                + light.w * (1.0-smoothstep(0.0,spread,d)) * .5;
+                    float highlight = max(0.0, -dot(n, light.xy));
+                    float rimMask = params.x < 0.0 ? (1.0 - smoothstep(0.0, 3.0, d)) : (1.0 - smoothstep(0.0, 4.0, d));
+                    float glowMask = params.x < 0.0 ? (1.0 - smoothstep(0.0, min(spread, 6.0), d)) : (1.0 - smoothstep(0.0, spread, d));
+                    float shine = light.z * (0.2 + highlight * highlight) * rimMask
+                                + light.w * glowMask * .5;
                     half4 color = half4(photo.eval(samplePoint-fringe).r, photo.eval(samplePoint).g,
-                                 photo.eval(samplePoint+fringe).b, 1.0) + half4(shine,shine,shine,0.0);
-                    if (params.x < 0.0) {
-                        color.rgb = min(half3(1.0), color.rgb * .82 + half3(.36,.39,.44));
-                    }
+                                 photo.eval(samplePoint+fringe).b, 1.0) + half4(shine, shine, shine, 0.0);
                     return color * (coverage * opacity);
                 }
                 """);
